@@ -1,0 +1,75 @@
+from django.test import SimpleTestCase
+
+from planner.domain.recommendation import checkpoint_coverage, recommend, summarize_route
+from planner.domain.risk import RiskLevel as L
+
+HOUR = 3600
+
+
+def route(route_id, duration_h=10, no_travel=0.0, severe=0.0, high=0.0, moderate=0.0, low=100.0):
+    """Build a route summary with the given miles at each level (checkpoints laid out in blocks)."""
+    checkpoints, mile = [], 0.0
+    for level, miles in ((L.LOW, low), (L.MODERATE, moderate), (L.HIGH, high), (L.SEVERE, severe),
+                         (L.NO_TRAVEL, no_travel)):
+        # One checkpoint per mile, centred in its mile, so each covers exactly one mile.
+        for _ in range(int(miles)):
+            checkpoints.append((mile + 0.5, level))
+            mile += 1
+    return summarize_route(route_id, mile, duration_h * HOUR, checkpoints)
+
+
+class CoverageTests(SimpleTestCase):
+    def test_each_checkpoint_covers_half_way_to_its_neighbours(self):
+        # Checkpoints at 0, 25, 50 and the destination at 60.
+        self.assertEqual(checkpoint_coverage([0, 25, 50, 60], 60), [12.5, 25.0, 17.5, 5.0])
+
+    def test_coverage_adds_up_to_the_route_length(self):
+        miles = [0, 10, 20, 30, 37.4]
+        self.assertAlmostEqual(sum(checkpoint_coverage(miles, 37.4)), 37.4)
+
+    def test_summary_miles_by_level_and_average(self):
+        summary = summarize_route("A", 100, HOUR, [(0, L.LOW), (50, L.SEVERE), (100, L.LOW)])
+        self.assertEqual(summary.severe_miles, 50)
+        self.assertEqual(summary.miles_by_level[L.LOW], 50)
+        self.assertAlmostEqual(summary.average_risk, 1.5)  # 50 mi at level 3 over 100 mi
+
+
+class RankingTests(SimpleTestCase):
+    def test_fewest_severe_miles_wins_first_even_if_slower(self):
+        rec = recommend([route("A", duration_h=8, severe=10), route("B", duration_h=12, high=60)])
+        self.assertEqual(rec.best_route_id, "B")
+        self.assertIn("fewer Severe miles", rec.reasons["A"])
+
+    def test_tie_on_severe_goes_to_fewest_high_miles(self):
+        rec = recommend([route("A", severe=5, high=20), route("B", severe=5, high=10, moderate=30)])
+        self.assertEqual(rec.best_route_id, "B")
+        self.assertIn("fewer High miles", rec.reasons["A"])
+
+    def test_tie_on_severe_and_high_goes_to_lowest_average_risk(self):
+        rec = recommend([route("A", duration_h=8, moderate=40), route("B", duration_h=9, moderate=10)])
+        self.assertEqual(rec.best_route_id, "B")
+        self.assertIn("lower average risk", rec.reasons["A"])
+
+    def test_full_risk_tie_goes_to_shortest_travel_time(self):
+        rec = recommend([route("A", duration_h=10), route("B", duration_h=9), route("C", duration_h=11)])
+        self.assertEqual(rec.ranking, ["B", "A", "C"])
+        self.assertIn("shorter travel time (9h 00m vs 10h 00m)", rec.reasons["A"])
+
+    def test_no_travel_miles_rank_behind_any_drivable_route(self):
+        rec = recommend([route("A", no_travel=1), route("B", severe=50)])
+        self.assertEqual(rec.best_route_id, "B")
+        self.assertIn("fewer No Travel miles", rec.reasons["A"])
+
+    def test_identical_routes_keep_the_routing_api_order(self):
+        rec = recommend([route("A"), route("B")])
+        self.assertEqual(rec.ranking, ["A", "B"])
+        self.assertEqual(rec.reasons["B"], "same risk and travel time")
+
+    def test_float_noise_does_not_decide(self):
+        a = summarize_route("A", 100, 10 * HOUR, [(0, L.LOW), (100, L.LOW)])
+        b = summarize_route("B", 100.00001, 9 * HOUR, [(0, L.LOW), (100.00001, L.LOW)])
+        self.assertEqual(recommend([a, b]).best_route_id, "B")  # decided by time, not 0.00001 mi
+
+    def test_needs_at_least_one_route(self):
+        with self.assertRaises(ValueError):
+            recommend([])

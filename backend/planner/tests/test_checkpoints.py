@@ -1,0 +1,63 @@
+from datetime import datetime, timedelta, timezone
+
+from django.test import SimpleTestCase
+
+from planner.domain.checkpoints import MAX_TRUCK_SPEED_MPH, place_checkpoints, truck_durations
+from planner.domain.geo import METERS_PER_MILE, decode_polyline, haversine_mi, simplify
+
+DEPARTURE = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+MILE = METERS_PER_MILE
+
+
+class CheckpointTests(SimpleTestCase):
+    def setUp(self):
+        # A straight 60-mile road in three 20-mile segments, 30 minutes each.
+        self.coords = [(40.0, -100.0), (40.0, -99.6), (40.0, -99.2), (40.0, -98.8)]
+        self.distances = [20 * MILE] * 3
+        self.durations = [1800.0] * 3
+
+    def test_checkpoints_every_interval_plus_destination(self):
+        cps = place_checkpoints(self.coords, self.distances, self.durations, 25, DEPARTURE)
+        self.assertEqual([round(c.mile, 3) for c in cps], [0, 25, 50, 60])
+
+    def test_eta_is_departure_plus_interpolated_driving_time(self):
+        cps = place_checkpoints(self.coords, self.distances, self.durations, 10, DEPARTURE)
+        # Mile 10 is half way through the first 30-minute segment.
+        self.assertEqual(cps[1].eta, DEPARTURE + timedelta(minutes=15))
+        self.assertEqual(cps[-1].eta, DEPARTURE + timedelta(minutes=90))
+
+    def test_position_is_interpolated_along_the_road(self):
+        cps = place_checkpoints(self.coords, self.distances, self.durations, 10, DEPARTURE)
+        self.assertAlmostEqual(cps[1].position[1], -99.8, places=6)
+
+    def test_exact_multiple_has_no_duplicate_destination(self):
+        cps = place_checkpoints(self.coords, self.distances, self.durations, 50, DEPARTURE)
+        self.assertEqual([round(c.mile) for c in cps], [0, 50, 60])
+        cps = place_checkpoints(self.coords[:2], self.distances[:1], self.durations[:1], 10, DEPARTURE)
+        self.assertEqual([round(c.mile) for c in cps], [0, 10, 20])
+
+    def test_rejects_mismatched_segments(self):
+        with self.assertRaises(ValueError):
+            place_checkpoints(self.coords, self.distances[:2], self.durations, 10, DEPARTURE)
+
+
+class TruckSpeedTests(SimpleTestCase):
+    def test_segments_faster_than_the_truck_limit_are_slowed_down(self):
+        # 75 miles in 1 hour (75 mph) becomes 75 / 65 hours; a slow segment is unchanged.
+        capped, slow = truck_durations([75 * MILE, 10 * MILE], [3600, 1200])
+        self.assertAlmostEqual(capped, 75 / MAX_TRUCK_SPEED_MPH * 3600)
+        self.assertEqual(slow, 1200)
+
+
+class GeoTests(SimpleTestCase):
+    def test_decode_polyline(self):
+        # The reference example from Google's encoded polyline documentation (precision 5).
+        self.assertEqual(decode_polyline("_p~iF~ps|U_ulLnnqC_mqNvxq`@", precision=5),
+                         [(38.5, -120.2), (40.7, -120.95), (43.252, -126.453)])
+
+    def test_haversine_chicago_to_denver(self):
+        self.assertAlmostEqual(haversine_mi((41.8781, -87.6298), (39.7392, -104.9903)), 920, delta=5)
+
+    def test_simplify_keeps_ends_and_drops_collinear_points(self):
+        line = [(0, 0), (0, 1), (0, 2), (1, 3)]
+        self.assertEqual(simplify(line), [(0, 0), (0, 2), (1, 3)])
