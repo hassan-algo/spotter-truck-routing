@@ -3,7 +3,7 @@
 [![CI](https://github.com/hassan-algo/spotter-truck-routing/actions/workflows/ci.yml/badge.svg)](https://github.com/hassan-algo/spotter-truck-routing/actions/workflows/ci.yml)
 
 > **For reviewers**
-> - **What it does:** finds 3 truck routes, rates the forecast wind, rain and snow at each checkpoint for the time the truck gets there (with the load rules), recommends the safest route and shows a 0–48 h corridor heatmap.
+> - **What it does:** finds 3 truck routes, rates the forecast wind, rain and snow at each checkpoint for the time the truck gets there (with the load rules), recommends the safest route, tags the hours-of-service stops where the trucks park, and shows a 0–48 h corridor heatmap.
 > - **Live:** https://spotter-truck-routing-xi.vercel.app opens on a planned trip; each example has a link: [`?trip=denver-billings`](https://spotter-truck-routing-xi.vercel.app/?trip=denver-billings), [`?trip=cheyenne-slc`](https://spotter-truck-routing-xi.vercel.app/?trip=cheyenne-slc), [`?trip=ny-la`](https://spotter-truck-routing-xi.vercel.app/?trip=ny-la).
 > - **Brief rules in code:** risk table and load rules `backend/planner/domain/risk.py`; checkpoints, ETAs and hours of service `backend/planner/domain/checkpoints.py`; ranking `backend/planner/domain/recommendation.py`; 3 routes `backend/planner/services/routing.py`; heatmap `backend/planner/domain/heatmap.py` and `frontend/src/components/MapView.tsx` ([full table](#how-the-rules-map-to-code)).
 > - **Ranking:** fewest Severe miles, then fewest High miles, then lowest average risk, then shortest time. Average risks within 0.1 (0–4 scale) count as a tie, so time decides rather than a sliver of risk that a longer route's extra calm miles dilute.
@@ -16,7 +16,7 @@ given the weather forecast along the way, the load weight and the travel time.
 
 **Walkthrough video:** _link added on submission_
 
-![Cheyenne to Salt Lake City with an 80,000 lb load: three routes, Route B recommended at +1h 24m driving over the fastest, with risk-coloured checkpoints and the corridor forecast heatmap](docs/planned-trip.png)
+![Denver to Billings with a 44,000 lb load: three routes, Route C recommended at +1h 37m driving over the fastest, with risk-coloured checkpoints, its 30-minute break tagged on the road and the corridor forecast heatmap](docs/planned-trip.png)
 
 Enter an origin, a destination, a departure time and a load. The app:
 
@@ -24,10 +24,18 @@ Enter an origin, a destination, a departure time and a load. The app:
 2. places a weather checkpoint every 10, 25 or 50 miles and estimates when the truck reaches each one, including hours-of-service breaks and rests;
 3. reads the hourly forecast for that place at that time, and rates wind, rain and snow with the risk table and the load rules;
 4. recommends a route by fewest Severe miles, then fewest High miles, then lowest average risk, then shortest time, warns when even the best route is not safe, and then suggests the earliest later departure that is;
-5. draws the routes, the checkpoints (coloured by risk, with ETA and weather in a popup) and route summaries on a map;
-6. shows a weather-risk heatmap along the trip corridor with a forecast slider that also moves a truck along each route. The slider runs
+5. draws the routes, the checkpoints (coloured by risk, with ETA and weather in a popup), the hours-of-service stops and route summaries
+   on a map. Click a route card or anywhere near a route line to select it: the nearest route under the pointer wins, and only the selected
+   route's checkpoints open popups;
+6. marks each 30-minute break and 10-hour rest as a white ring on the road, named on the selected route, with its arrival and
+   drive-on time on hover;
+7. shows a weather-risk heatmap along the trip corridor with a forecast slider that also moves a truck along each route. The slider runs
    from departure to +48 h, or on to the last arrival when that is later (about 93 h for New York → Los Angeles), and a play button
-   drives the trucks along their routes up to the arrival.
+   drives the trucks along their routes up to the arrival. Each truck parks at its stops for their full length, then drives on.
+
+| Rest-stop tooltip | Checkpoint forecast popup |
+| --- | --- |
+| ![The 30-minute break on Route C, mile 450, with its arrival and drive-on time](docs/rest-stop.png) | ![Route C checkpoint at mile 425: ETA, wind, rain and snow at that hour, rated Low](docs/checkpoint-popup.png) |
 
 The "Try:" buttons under the form plan an example trip in one click: two corridors where wind often matters for a heavy load
 (Cheyenne → Salt Lake City, Denver → Billings) and one coast to coast (New York → Los Angeles).
@@ -43,13 +51,13 @@ Requirements: Python 3.12+ and Node 20+.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cd backend
-python manage.py test          # 71 tests
+python manage.py test          # 72 tests
 python manage.py runserver
 
 # Frontend (http://localhost:5173), in a second terminal
 cd frontend
 npm install
-npm test                       # 31 vitest tests
+npm test                       # 35 vitest tests
 npm run dev                    # proxies /api to the Django server
 ```
 
@@ -120,10 +128,10 @@ How a plan request flows through the code, its time budget and the frontend's pe
 | Wind, rain and snow thresholds | `WIND_BANDS_MPH`, `RAIN_BANDS_IN_HR`, `SNOW_BANDS_IN_HR` and `classify()` in `backend/planner/domain/risk.py` | `tests/test_risk.py` (wind, rain and snow bands) |
 | ≥ 55 mph → No Travel for any load | `Band(RiskLevel.NO_TRAVEL, 55)` in `WIND_BANDS_MPH` | `test_risk.py` |
 | 45–54 mph + > 30,000 lb → No Travel; 35–44 mph + > 40,000 lb → Severe | `wind_level()` in `risk.py` | `test_risk.py` (each load rule, at and over the weight limit) |
-| Sample every 10 / 25 / 50 miles at the truck's ETA | `place_checkpoints()`, `truck_durations()` and `with_rest_stops()` in `domain/checkpoints.py`; forecast lookup in `trip_planner.py` | `tests/test_checkpoints.py` (incl. hours of service); `test_api.py` (each checkpoint uses the forecast hour nearest its ETA) |
+| Sample every 10 / 25 / 50 miles at the truck's ETA | `place_checkpoints()`, `truck_durations()` and `with_rest_stops()` in `domain/checkpoints.py`; forecast lookup in `trip_planner.py` | `tests/test_checkpoints.py` (incl. hours of service and the stops list); `test_api.py` (each checkpoint uses the forecast hour nearest its ETA) |
 | Recommendation order | `CRITERIA`, `ranking_key()` and `recommend()` in `domain/recommendation.py` | `tests/test_recommendation.py` (every tie-break) |
 | 3 route options | `find_routes()` in `services/routing.py` | `test_api.py` (a shared road is not distinct, a parallel road is; variants that repeat a road or detour too far are rejected; a short trip and a single-corridor trip get 3 routes; spurs at the via point are cut out) |
-| 0–48 h corridor heatmap | `domain/heatmap.py` and `_heatmap()` in `trip_planner.py`; slider in `frontend/src/components/MapView.tsx` | `test_api.py` (grid cap; 49 frames per cell, more when the arrival is past 48 h; end to end with fake routing and weather); `geojson.test.ts`, `heatmap.test.ts` and `playback.test.ts` (truck position at fractional hours, heatmap pixels and hover lookup, playback) |
+| 0–48 h corridor heatmap | `domain/heatmap.py` and `_heatmap()` in `trip_planner.py`; slider in `frontend/src/components/MapView.tsx` | `test_api.py` (grid cap; 49 frames per cell, more when the arrival is past 48 h; end to end with fake routing and weather); `geojson.test.ts`, `heatmap.test.ts` and `playback.test.ts` (truck position at fractional hours and parked at stops, heatmap pixels and hover lookup, playback) |
 | Weather data and provider limits | `services/weather.py`, `services/http.py` | `test_api.py` (parsing, 429 → 503, no call after the deadline) |
 
 ## Limits
