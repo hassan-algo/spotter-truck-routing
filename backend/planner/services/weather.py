@@ -1,0 +1,113 @@
+"""Hourly forecasts from Open-Meteo (free, no key).
+
+Locations are snapped to a 0.1 degree grid (about 7 miles). Nearby
+checkpoints and heatmap cells then share one forecast, which keeps the
+number of API calls down and makes the cache effective. Many locations go in
+one request (Open-Meteo accepts comma-separated coordinates), and each
+location's forecast is cached per UTC day for 30 minutes.
+
+Units: wind_speed_10m in mph; rain, showers and snowfall in inches for the
+hour (so in/hr). Rain risk uses rain + showers (liquid precipitation); snow
+risk uses snowfall depth.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+
+from django.core.cache import cache
+
+from ..domain.geo import LatLon
+from ..domain.risk import Weather
+from .http import get_json
+
+OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+CELL_DEG = 0.1
+LOCATIONS_PER_REQUEST = 100
+CACHE_TTL_S = 30 * 60
+
+Cell = tuple[float, float]
+DaySeries = list[Weather]  # 24 entries, one per UTC hour
+
+
+def snap(point: LatLon) -> Cell:
+    return (round(round(point[0] / CELL_DEG) * CELL_DEG, 1), round(round(point[1] / CELL_DEG) * CELL_DEG, 1))
+
+
+def nearest_hour(moment: datetime) -> datetime:
+    moment = moment.astimezone(timezone.utc)
+    return (moment + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
+
+
+def _cache_key(cell: Cell, day: date) -> str:
+    return f"wx:{cell[0]:.1f}:{cell[1]:.1f}:{day.isoformat()}"
+
+
+def _days(start: date, end: date) -> list[date]:
+    return [start + timedelta(days=i) for i in range((end - start).days + 1)]
+
+
+def _parse(location: dict, days: list[date]) -> dict[date, DaySeries]:
+    hourly = location["hourly"]
+
+    def value(name: str, i: int) -> float:
+        v = hourly[name][i]
+        return float(v) if v is not None else 0.0  # occasional gaps in the model output
+
+    by_day: dict[date, DaySeries] = {day: [] for day in days}
+    for i, stamp in enumerate(hourly["time"]):
+        by_day[date.fromisoformat(stamp[:10])].append(Weather(
+            wind_mph=value("wind_speed_10m", i),
+            rain_in_hr=value("rain", i) + value("showers", i),
+            snow_in_hr=value("snowfall", i),
+        ))
+    return by_day
+
+
+def _fetch_chunk(cells: list[Cell], days: list[date]) -> dict[Cell, dict[date, DaySeries]]:
+    data = get_json(OPEN_METEO_URL, {
+        "latitude": ",".join(f"{c[0]:.1f}" for c in cells),
+        "longitude": ",".join(f"{c[1]:.1f}" for c in cells),
+        "hourly": "wind_speed_10m,rain,showers,snowfall",
+        "wind_speed_unit": "mph",
+        "precipitation_unit": "inch",
+        "timezone": "GMT",
+        "start_date": days[0].isoformat(),
+        "end_date": days[-1].isoformat(),
+    }, service="Weather")
+    locations = data if isinstance(data, list) else [data]
+    return {cell: _parse(location, days) for cell, location in zip(cells, locations)}
+
+
+def get_forecasts(cells: set[Cell], start: datetime, end: datetime) -> dict[Cell, dict[datetime, Weather]]:
+    """Hourly weather for every cell between `start` and `end` (inclusive, UTC hours)."""
+    start, end = nearest_hour(start), nearest_hour(end)
+    days = _days(start.date(), end.date())
+
+    series: dict[Cell, dict[date, DaySeries]] = {}
+    missing = []
+    for cell in cells:
+        cached = cache.get_many([_cache_key(cell, d) for d in days])
+        if len(cached) == len(days):
+            series[cell] = {d: cached[_cache_key(cell, d)] for d in days}
+        else:
+            missing.append(cell)
+
+    chunks = [missing[i:i + LOCATIONS_PER_REQUEST] for i in range(0, len(missing), LOCATIONS_PER_REQUEST)]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for fetched in pool.map(lambda chunk: _fetch_chunk(chunk, days), chunks):
+            for cell, by_day in fetched.items():
+                series[cell] = by_day
+                cache.set_many({_cache_key(cell, d): s for d, s in by_day.items()}, CACHE_TTL_S)
+
+    result = {}
+    for cell, by_day in series.items():
+        hours = {}
+        for day, day_series in by_day.items():
+            for hour, weather in enumerate(day_series):
+                moment = datetime(day.year, day.month, day.day, hour, tzinfo=timezone.utc)
+                if start <= moment <= end:
+                    hours[moment] = weather
+        result[cell] = hours
+    return result
