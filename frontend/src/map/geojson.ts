@@ -89,40 +89,85 @@ export function heatCellsGeoJson(plan: Plan): FeatureCollection<Polygon> {
   };
 }
 
-/** A route's checkpoint times (ms) and positions ([lon, lat]), for placing its truck at any moment. */
+/**
+ * A route's truck timetable, for placing its truck at any moment: the checkpoints' times (ms) and
+ * miles, and the road itself with the mile at each vertex, so the truck follows the road between
+ * checkpoints instead of cutting straight across.
+ */
 export interface Track {
   id: string;
   best: boolean;
   times: number[];
-  points: [number, number][];
+  miles: number[];
+  path: [number, number][]; // [lon, lat]
+  pathMiles: number[]; // one per path vertex, scaled so the last equals the last checkpoint's mile
 }
 
-/** Built once per plan, so the slider does not parse dates. */
+const EARTH_RADIUS_MI = 3958.8;
+
+function haversineMiles([lon0, lat0]: [number, number], [lon1, lat1]: [number, number]): number {
+  const rad = Math.PI / 180;
+  const a = Math.sin(((lat1 - lat0) * rad) / 2) ** 2 +
+    Math.cos(lat0 * rad) * Math.cos(lat1 * rad) * Math.sin(((lon1 - lon0) * rad) / 2) ** 2;
+  return 2 * EARTH_RADIUS_MI * Math.asin(Math.sqrt(a));
+}
+
+export function buildTrack(id: string, best: boolean, times: number[], miles: number[], path: [number, number][]): Track {
+  const pathMiles = [0];
+  for (let i = 1; i < path.length; i++) pathMiles.push(pathMiles[i - 1] + haversineMiles(path[i - 1], path[i]));
+  // The API measures miles with the router's own segment lengths; scale ours to match its total.
+  const scale = pathMiles[pathMiles.length - 1] > 0 ? miles[miles.length - 1] / pathMiles[pathMiles.length - 1] : 0;
+  return { id, best, times, miles, path, pathMiles: pathMiles.map((mile) => mile * scale) };
+}
+
+/** Built once per plan, so the slider and the playback do not parse dates or measure the road. */
 export function routeTracks(plan: Plan): Track[] {
-  return plan.routes.map((route) => ({
-    id: route.id,
-    best: route.id === plan.recommendation.route_id,
-    times: route.checkpoints.map((cp) => Date.parse(cp.eta)),
-    points: route.checkpoints.map((cp) => [cp.lon, cp.lat]),
-  }));
+  return plan.routes.map((route) => buildTrack(
+    route.id,
+    route.id === plan.recommendation.route_id,
+    route.checkpoints.map((cp) => Date.parse(cp.eta)),
+    route.checkpoints.map((cp) => cp.mile),
+    route.geometry,
+  ));
 }
 
-/**
- * Where the truck is at `time`: at the start before departure, at the end after arrival, and in
- * between interpolated linearly between the two checkpoints whose ETAs surround `time`.
- */
-export function positionAt(track: Track, time: number): [number, number] {
-  const { times, points } = track;
-  if (time <= times[0]) return points[0];
+/** The mile the truck has reached at `time`, linear in time between the checkpoints either side. */
+export function mileAt(track: Track, time: number): number {
+  const { times, miles } = track;
+  if (time <= times[0]) return miles[0];
   for (let i = 1; i < times.length; i++) {
     if (time <= times[i]) {
       const fraction = (time - times[i - 1]) / (times[i] - times[i - 1] || 1);
-      const [lon0, lat0] = points[i - 1];
-      const [lon1, lat1] = points[i];
-      return [lon0 + (lon1 - lon0) * fraction, lat0 + (lat1 - lat0) * fraction];
+      return miles[i - 1] + (miles[i] - miles[i - 1]) * fraction;
     }
   }
-  return points[points.length - 1];
+  return miles[miles.length - 1];
+}
+
+/** The point `mile` miles along the track's road. */
+export function pointAlong(track: Track, mile: number): [number, number] {
+  const { path, pathMiles } = track;
+  if (mile <= pathMiles[0]) return path[0];
+  if (mile >= pathMiles[pathMiles.length - 1]) return path[path.length - 1];
+  let lo = 0;
+  let hi = pathMiles.length - 1; // pathMiles[lo] < mile <= pathMiles[hi]
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (pathMiles[mid] < mile) lo = mid;
+    else hi = mid;
+  }
+  const fraction = (mile - pathMiles[lo]) / (pathMiles[hi] - pathMiles[lo] || 1);
+  const [lon0, lat0] = path[lo];
+  const [lon1, lat1] = path[hi];
+  return [lon0 + (lon1 - lon0) * fraction, lat0 + (lat1 - lat0) * fraction];
+}
+
+/**
+ * Where the truck is at `time` (ms, may fall between whole hours): at the start before departure,
+ * at the end after arrival, and in between on the road at the mile its checkpoint ETAs give.
+ */
+export function positionAt(track: Track, time: number): [number, number] {
+  return pointAlong(track, mileAt(track, time));
 }
 
 /** One point per route: its truck at `time`. */

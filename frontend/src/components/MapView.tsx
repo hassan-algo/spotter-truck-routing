@@ -72,7 +72,7 @@ interface Props {
   plan: Plan | null;
   pendingTrip: PendingTrip | null; // set while a new trip loads; not for a re-plan of the same trip
   selectedId: string;
-  hour: number;
+  hour: number; // fractional while the forecast plays: the trucks glide, the heatmap steps by whole hours
   onSelectRoute: (routeId: string) => void;
 }
 
@@ -282,8 +282,9 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
   const faded = useRef(false); // the routes and heatmap are faded out
   const pulses = useRef<maplibregl.Marker[]>([]);
   const drawing = useRef(0); // the preview line's draw-in animation frame
+  const heatHour = Math.floor(hour);
   planRef.current = plan;
-  hourRef.current = hour;
+  hourRef.current = heatHour;
   onSelectRef.current = onSelectRoute;
   const tracks = useMemo(() => (plan ? routeTracks(plan) : []), [plan]);
 
@@ -523,22 +524,25 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     (map.getSource("checkpoints") as GeoJSONSource).setData(plan ? checkpointsGeoJson(plan, selectedId) : EMPTY);
   }, [ready, plan, selectedId]);
 
-  // The slider: recolour each heatmap cell in place and move the three trucks (one small
-  // GeoJSON source of 3 points). No new request, and the map itself is never rebuilt.
+  // The slider's whole hour: recolour each heatmap cell in place. No new request, and the map
+  // itself is never rebuilt.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map || !plan) return;
+    plan.heatmap.cells.forEach((cell, id) => {
+      map.setFeatureState({ source: "heat", id }, { risk: cell.risk[heatHour] });
+    });
+    const tooltip = heatTooltip.current;
+    if (tooltip?.cell != null) tooltip.popup.setHTML(heatTooltipHtml(plan, tooltip.cell, heatHour));
+  }, [ready, plan, heatHour]);
+
+  // The slider's exact (possibly fractional) hour: move the three trucks, one small GeoJSON source
+  // of 3 points. During playback this runs every frame.
   useEffect(() => {
     const map = mapRef.current;
     if (!ready || !map) return;
-    if (!plan) {
-      (map.getSource("trucks") as GeoJSONSource).setData(EMPTY);
-      return;
-    }
-    plan.heatmap.cells.forEach((cell, id) => {
-      map.setFeatureState({ source: "heat", id }, { risk: cell.risk[hour] });
-    });
-    const time = Date.parse(plan.heatmap.start) + hour * HOUR_MS;
-    (map.getSource("trucks") as GeoJSONSource).setData(trucksGeoJson(tracks, time));
-    const tooltip = heatTooltip.current;
-    if (tooltip?.cell != null) tooltip.popup.setHTML(heatTooltipHtml(plan, tooltip.cell, hour));
+    const trucks = map.getSource("trucks") as GeoJSONSource;
+    trucks.setData(plan ? trucksGeoJson(tracks, Date.parse(plan.heatmap.start) + hour * HOUR_MS) : EMPTY);
   }, [ready, plan, tracks, hour]);
 
   return <div ref={container} className="map" aria-label="Map of the route options" role="region" />;

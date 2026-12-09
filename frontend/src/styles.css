@@ -101,6 +101,14 @@ button.primary {
   transition: background 0.15s;
 }
 button.primary:hover:not(:disabled) { background: var(--brand-dark); }
+.examples { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-soft); }
+.chip {
+  padding: 4px 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--card);
+  color: var(--ink); font: inherit; font-size: 12.5px; cursor: pointer;
+}
+.chip:hover:not(:disabled) { border-color: var(--brand); color: var(--brand); }
+.chip:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.chip:disabled { opacity: 0.55; cursor: default; }
 button.primary:disabled { opacity: 0.65; cursor: default; }
 
 .spinner {
@@ -167,8 +175,16 @@ button.primary:disabled { opacity: 0.65; cursor: default; }
   display: grid; gap: 10px;
 }
 .heat-slider { display: grid; gap: 6px; width: min(400px, calc(100vw - 52px)); }
-.heat-slider-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; }
-.heat-slider-head label { font-weight: 650; }
+.heat-slider-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.heat-slider-head label { font-weight: 650; flex: 1; }
+.play {
+  flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: 50%; background: var(--brand); cursor: pointer;
+}
+.play:hover { background: var(--brand-dark); }
+.play:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.icon-play { width: 0; height: 0; margin-left: 2px; border-style: solid; border-width: 5px 0 5px 8px; border-color: transparent transparent transparent #fff; }
+.icon-pause { width: 8px; height: 10px; border-left: 3px solid #fff; border-right: 3px solid #fff; }
 .heat-slider-head output { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .heat-slider input[type="range"] { width: 100%; margin: 0; accent-color: var(--brand); height: 22px; cursor: pointer; }
 /* Each mark sits under its hour; the first and last line up with the slider's ends. */
