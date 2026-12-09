@@ -92,6 +92,17 @@ class PlanEndpointTests(SimpleTestCase):
         self.assertEqual(data["suggested_departure"], {
             "time": None, "route_id": None, "reason": "No safe window in the next 48 h; Route A is the least risky now."})
 
+    @mock.patch("planner.trip_planner.get_forecast_grid", side_effect=fake_forecasts(windy_lat=40.0))
+    @mock.patch("planner.trip_planner.find_routes")
+    def test_no_suggestion_window_at_the_end_of_the_forecast_range(self, find_routes, _):
+        find_routes.return_value = [straight_route(40.0)]
+        # 30 minutes before the 7-day limit: not even a departure 1 h later is accepted.
+        body = {**self.body, "departure": (datetime.now(timezone.utc) + timedelta(days=7, minutes=-30)).isoformat()}
+        data = self.post(body).json()
+        self.assertEqual(data["suggested_departure"], {
+            "time": None, "route_id": None,
+            "reason": "Route A is the least risky; later departures are past the 7-day forecast range."})
+
     @mock.patch("planner.trip_planner.find_routes")
     def test_suggests_the_first_departure_after_a_storm(self, find_routes):
         # A storm everywhere until departure + 3 h, calm afterwards. The trip takes 100 minutes.

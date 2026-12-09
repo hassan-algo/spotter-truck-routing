@@ -107,8 +107,11 @@ def _suggest_departure(score, departure: datetime, best_now: str) -> dict:
             return {"time": (departure + shift).isoformat(), "route_id": recommendation.best_route_id,
                     "reason": f"Route {recommendation.best_route_id} has no Severe or No Travel miles "
                               f"if you leave {hours} h later."}
-    return {"time": None, "route_id": None,
-            "reason": f"No safe window in the next {checked} h; Route {best_now} is the least risky now."}
+    if checked == 0:  # the departure is already at the end of the 7-day forecast range
+        reason = f"Route {best_now} is the least risky; later departures are past the 7-day forecast range."
+    else:
+        reason = f"No safe window in the next {checked} h; Route {best_now} is the least risky now."
+    return {"time": None, "route_id": None, "reason": reason}
 
 
 def plan_trip(request: TripRequest) -> dict:

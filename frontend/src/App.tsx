@@ -17,30 +17,34 @@ export default function App() {
   const lastRequest = useRef<PlanRequest | null>(null);
   const mapArea = useRef<HTMLElement>(null);
 
-  const submit = useCallback(async (request: PlanRequest) => {
-    lastRequest.current = request;
+  // Resolves to true when the plan arrived.
+  const submit = useCallback(async (request: PlanRequest): Promise<boolean> => {
     setLoading(true);
     setError(null);
     try {
       const result = await planTrip(request);
       setPlan(result);
+      lastRequest.current = request; // only a plan that arrived is what "Use this time" re-plans
       setSelectedId(result.recommendation.route_id);
       setHour(0);
       // On a phone the map is below the form: bring it into view.
       if (window.matchMedia("(max-width: 860px)").matches) {
         mapArea.current?.scrollIntoView({ behavior: "smooth" });
       }
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
+      return false;
     } finally {
       setLoading(false);
     }
   }, []);
 
   // "Use this time" on a suggested departure: the same trip again, leaving later.
-  const applyDeparture = useCallback((iso: string) => {
-    setDeparture(toLocalInput(new Date(iso)));
-    if (lastRequest.current) submit({ ...lastRequest.current, departure: iso });
+  // The Departure field changes only once the new plan is on screen, so the form and the map agree.
+  const applyDeparture = useCallback(async (iso: string) => {
+    if (!lastRequest.current) return;
+    if (await submit({ ...lastRequest.current, departure: iso })) setDeparture(toLocalInput(new Date(iso)));
   }, [submit]);
 
   return (

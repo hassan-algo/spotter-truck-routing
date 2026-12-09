@@ -30,7 +30,7 @@ describe("toLocalInput", () => {
 
   it("shows a suggested departure from another offset in the browser's zone", () => {
     vi.stubEnv("TZ", "Asia/Karachi"); // +05:00
-    // The API answers in the offset the request was sent with.
+    // The backend answers in UTC (TIME_ZONE="UTC"), whatever offset the request was sent with.
     const value = toLocalInput(new Date("2026-12-10T15:00:00-06:00"));
     expect(value).toBe("2026-12-11T02:00");
     expect(localInputToIso(value)).toBe("2026-12-11T02:00:00+05:00"); // back to the same moment

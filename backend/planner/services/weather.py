@@ -33,7 +33,7 @@ from .http import Deadline, RateLimitedError, get_json
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 CELL_DEG = 0.1
 GRID_SIZES_DEG = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0)  # multiples of 0.1, so cache keys stay exact
-MAX_LOCATIONS = 350  # per plan, well under the free tier's 600 a minute
+MAX_LOCATIONS = 280  # per plan: two plans in one minute ("Use this time" re-plans at once) fit under the free tier's 600 a minute
 LOCATIONS_PER_REQUEST = 100
 CACHE_TTL_S = 30 * 60
 RATE_LIMITED = "Weather provider is rate-limited; wait a minute or use 25/50 mi."

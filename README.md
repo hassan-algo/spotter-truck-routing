@@ -92,7 +92,7 @@ The response holds:
 5. `services/weather.py` fetches the forecast for every checkpoint and every heatmap point in batched Open-Meteo calls
    (100 locations per request). Every location is snapped to a 0.1° grid and collected in a set, so checkpoints of any route and heatmap
    points that fall in the same cell share one forecast; forecasts are cached for 30 minutes. Each checkpoint uses the forecast hour nearest its ETA.
-   One plan asks for at most 350 locations: when a long trip would need more, the grid gets coarser (0.2°, 0.3° …) for that plan.
+   One plan asks for at most 280 locations: when a long trip would need more, the grid gets coarser (0.2°, 0.3° …) for that plan.
 6. `domain/risk.py` rates the weather; `domain/recommendation.py` summarises and ranks the routes and sets the warning.
 
 **Time budget.** Each plan has a 40-second budget (`Deadline` in `services/http.py`), well inside Vercel's 60-second limit.
@@ -171,7 +171,7 @@ variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a
 - **Car routing, capped speed.** The routes come from a car profile; truck restrictions (low bridges, weight limits, hazmat) are not considered. The 65 mph cap is an approximation.
 - **Forecast resolution.** Weather is hourly and on a ~7-mile grid (coarser on very long trips, see below); conditions between checkpoints are represented by the nearest checkpoint.
 - **Public, free services.** OSRM, Photon and Open-Meteo are rate-limited public endpoints. Open-Meteo's free tier allows about 600 locations a minute.
-  A coast-to-coast trip at a 10-mile interval would need about 730, so one plan is capped at 350 locations (see Request flow).
+  A coast-to-coast trip at a 10-mile interval would need about 730, so one plan is capped at 280 locations (see Request flow).
   Trade-off: on such trips neighbouring checkpoints share one forecast cell of up to 0.3–0.4° (20–28 miles), coarser than the 10-mile
   sampling; the checkpoints themselves and their ETAs keep the chosen spacing. If the provider still answers 429 (e.g. several plans in one minute),
   the API returns 503 "Weather provider is rate-limited; wait a minute or use 25/50 mi". Forecasts that arrived stay cached in memory
