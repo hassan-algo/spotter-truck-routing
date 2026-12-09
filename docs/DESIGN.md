@@ -40,7 +40,7 @@ variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a
   1.5 with "Reduce motion" on), so the trucks glide instead of jumping an hour (up to 65 miles) at a time. The heatmap cross-fades
   between the two surrounding whole hours, so its colours change smoothly too. Playback stops when the last truck arrives; pausing finishes the glide at
   the next whole hour, and dragging the slider stops it at once (`playback.ts`).
-- Low-risk grid points are transparent. Hovering the heatmap shows the wind, rain, snow and level of the grid point under the mouse for the slider's whole hour, from the data already loaded (`heatCellAt()`).
+- Low-risk grid points get only a faint tint, so the corridor always shows. Hovering the heatmap shows the wind, rain, snow and level of the grid point under the mouse for the slider's whole hour, from the data already loaded (`heatCellAt()`).
 - The route cards and the form are memoised, so moving the slider re-renders only the slider and the map component.
 - The autocomplete is debounced (250 ms) and cancels stale requests.
 
