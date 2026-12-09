@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { planTrip, searchPlaces, type Place, type Plan, type PlanRequest } from "./api";
+import { planTrip, type Place, type Plan, type PlanRequest } from "./api";
 import { nextHourLocalInput, toLocalInput } from "./format";
 import HeatmapSlider from "./components/HeatmapSlider";
 import MapView, { type PendingTrip } from "./components/MapView";
@@ -37,26 +37,14 @@ export default function App() {
 
   // Resolves to true when the plan arrived. A new trip also tells the map where it goes, so the
   // map can fly there while the plan loads; a re-plan of the same trip (sameTrip) does not.
+  // The form only sends valid input with both places found, so the map moves only for a trip that can be planned.
   const submit = useCallback(async (request: PlanRequest, sameTrip = false): Promise<boolean> => {
     setLoading(true);
     setError(null);
     stopPlayback();
-    const lookups = new AbortController();
     if (!sameTrip) {
-      const id = ++tripCount.current;
       const known = (end: Place | string) => (typeof end === "string" ? null : end);
-      setPendingTrip({ id, origin: known(request.origin), destination: known(request.destination) });
-      // Typed text (no suggestion picked): look the place up alongside the plan, not before it.
-      // It is the same cached place search as the suggestions; no weather is read.
-      for (const key of ["origin", "destination"] as const) {
-        const end = request[key];
-        if (typeof end !== "string") continue;
-        searchPlaces(end, lookups.signal)
-          .then(([place]) => {
-            if (place) setPendingTrip((trip) => (trip?.id === id ? { ...trip, [key]: place } : trip));
-          })
-          .catch(() => {}); // only the preview needs it; the plan geocodes the text itself
-      }
+      setPendingTrip({ id: ++tripCount.current, origin: known(request.origin), destination: known(request.destination) });
     }
     try {
       const result = await planTrip(request);
@@ -73,7 +61,6 @@ export default function App() {
       setError(err instanceof Error ? err.message : "Something went wrong.");
       return false;
     } finally {
-      lookups.abort();
       setPendingTrip(null);
       setLoading(false);
     }

@@ -51,13 +51,13 @@ Requirements: Python 3.12+ and Node 20+.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cd backend
-python manage.py test          # 72 tests
+python manage.py test          # 74 tests
 python manage.py runserver
 
 # Frontend (http://localhost:5173), in a second terminal
 cd frontend
 npm install
-npm test                       # 35 vitest tests
+npm test                       # 41 vitest tests
 npm run dev                    # proxies /api to the Django server
 ```
 
@@ -96,6 +96,11 @@ api/index.py  Vercel entry point that serves the Django WSGI app
 ```
 
 A place is either a picked suggestion (`label`, `lat`, `lon`) or plain text, which the API geocodes.
+Bad input gets a 400 with one message per field (`{"departure": ["Departure must not be in the past."]}`): an empty or
+unknown place, the same place at both ends, a departure more than an hour in the past or over 7 days ahead, a load outside
+0–80,000 lb, an interval other than 10, 25 or 50. The form checks the same rules as you type and shows the message under the
+field, with Plan routes disabled; typed text is looked up when you press Plan routes, so a place that cannot be found is
+flagged at its field before any request is planned or the map moves.
 The response holds:
 
 - `routes[]`: geometry as `[lon, lat]` pairs, distance, truck driving time, the number of 10-hour rests (`rest_stops`), arrival, the hours-of-service stops (`stops`: each 30-minute break and 10-hour rest with its mile, position and arrival; the map tags them and the trucks park there during Play), and the checkpoints

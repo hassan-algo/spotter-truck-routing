@@ -1,10 +1,9 @@
 import { memo, useEffect, useRef, useState } from "react";
-import type { PlanRequest } from "../api";
+import { searchPlaces, type Place, type PlanRequest } from "../api";
 import { EXAMPLES, INTERVALS, exampleOnLoad, type Example, type Interval } from "../examples";
 import { localInputToIso } from "../format";
+import { MAX_LOAD_LB, departureError, samePlace, validateTrip, type TripErrors } from "../validation";
 import PlaceInput, { type PlaceValue } from "./PlaceInput";
-
-const MAX_LOAD_LB = 80_000;
 
 interface Props {
   loading: boolean;
@@ -25,24 +24,71 @@ function TripForm({ loading, departure, onDepartureChange, onSubmit }: Props) {
   });
   const [load, setLoad] = useState("44000");
   const [intervalMi, setIntervalMi] = useState<Interval>(25);
+  // The clock the departure is checked against: read again on every change and every submit.
+  const [now, setNow] = useState(Date.now);
+  // Typed places the place search could not find (cleared when that field changes).
+  const [lookupErrors, setLookupErrors] = useState<TripErrors>({});
+  const [resolving, setResolving] = useState(false);
+  const errors: TripErrors = { ...lookupErrors, ...validateTrip({ origin, destination, departure, load }, now) };
+  const busy = loading || resolving;
 
-  function submit(event: React.FormEvent) {
+  function changeOrigin(value: PlaceValue) {
+    setOrigin(value);
+    setLookupErrors(({ origin: _, ...rest }) => rest);
+  }
+  function changeDestination(value: PlaceValue) {
+    setDestination(value);
+    setLookupErrors(({ destination: _, ...rest }) => rest);
+  }
+
+  // Nothing is sent and the map does not move until every field is valid and both places are
+  // known: typed text (no suggestion picked) is looked up here first, and the form shows what was found.
+  async function submit(event: React.FormEvent) {
     event.preventDefault();
+    const checkedAt = Date.now();
+    setNow(checkedAt);
+    if (busy || Object.keys(validateTrip({ origin, destination, departure, load }, checkedAt)).length) return;
+    setResolving(true);
+    const missing: TripErrors = {};
+    const [from, to] = await Promise.all(([["origin", origin], ["destination", destination]] as const).map(
+      async ([key, value]): Promise<Place | null> => {
+        if (value.place) return value.place;
+        const text = value.text.trim();
+        try {
+          const [place] = await searchPlaces(text);
+          if (place) return place;
+          missing[key] = `Could not find "${text}". Check the spelling or pick a suggestion.`;
+        } catch (err) {
+          missing[key] = err instanceof Error ? err.message : "The place search failed. Try again.";
+        }
+        return null;
+      },
+    ));
+    setResolving(false);
+    setLookupErrors(missing);
+    if (from && !origin.place) setOrigin({ text: from.label, place: from });
+    if (to && !destination.place) setDestination({ text: to.label, place: to });
+    // Two spellings of one place: the form now shows both, and its own check says so.
+    if (!from || !to || samePlace(from, to)) return;
     onSubmit({
-      origin: origin.place ?? origin.text.trim(),
-      destination: destination.place ?? destination.text.trim(),
+      origin: from,
+      destination: to,
       departure: localInputToIso(departure),
       load_lb: Number(load),
       interval_mi: intervalMi,
     });
   }
 
-  // An example fills the form, so what is planned is what the form shows, and plans it.
+  // An example fills the form, so what is planned is what the form shows, and plans it
+  // (unless the departure, the one field it keeps, is no longer valid).
   function tryExample(example: Example) {
-    setOrigin({ text: example.origin.label, place: example.origin });
-    setDestination({ text: example.destination.label, place: example.destination });
+    changeOrigin({ text: example.origin.label, place: example.origin });
+    changeDestination({ text: example.destination.label, place: example.destination });
     setLoad(String(example.load));
     setIntervalMi(example.interval);
+    const checkedAt = Date.now();
+    setNow(checkedAt);
+    if (departureError(departure, checkedAt)) return;
     onSubmit({
       origin: example.origin,
       destination: example.destination,
@@ -63,20 +109,28 @@ function TripForm({ loading, departure, onDepartureChange, onSubmit }: Props) {
   }, []);
 
   return (
-    <form className="trip-form" onSubmit={submit}>
-      <PlaceInput label="From" placeholder="City or address" value={origin} onChange={setOrigin} />
-      <PlaceInput label="To" placeholder="City or address" value={destination} onChange={setDestination} />
+    <form className="trip-form" noValidate onSubmit={submit}>
+      <PlaceInput label="From" placeholder="City or address" value={origin} onChange={changeOrigin} error={errors.origin} />
+      <PlaceInput label="To" placeholder="City or address" value={destination} onChange={changeDestination}
+                  error={errors.destination} />
 
       <div className="field-row">
         <div className="field">
           <label htmlFor="departure">Departure</label>
           <input id="departure" type="datetime-local" required value={departure}
-                 onChange={(e) => onDepartureChange(e.target.value)} />
+                 aria-invalid={!!errors.departure} aria-describedby={errors.departure ? "departure-error" : undefined}
+                 onChange={(e) => {
+                   setNow(Date.now());
+                   onDepartureChange(e.target.value);
+                 }} />
+          {errors.departure && <p id="departure-error" className="field-error">{errors.departure}</p>}
         </div>
         <div className="field">
           <label htmlFor="load">Load (lb)</label>
           <input id="load" type="number" inputMode="numeric" required min={0} max={MAX_LOAD_LB} step={500}
-                 value={load} onChange={(e) => setLoad(e.target.value)} />
+                 value={load} onChange={(e) => setLoad(e.target.value)}
+                 aria-invalid={!!errors.load} aria-describedby={errors.load ? "load-error" : undefined} />
+          {errors.load && <p id="load-error" className="field-error">{errors.load}</p>}
         </div>
       </div>
 
@@ -93,14 +147,14 @@ function TripForm({ loading, departure, onDepartureChange, onSubmit }: Props) {
         </div>
       </fieldset>
 
-      <button type="submit" className="primary" disabled={loading || !origin.text.trim() || !destination.text.trim()}>
-        {loading ? <><span className="spinner" aria-hidden /> Planning…</> : "Plan routes"}
+      <button type="submit" className="primary" disabled={busy || Object.keys(errors).length > 0}>
+        {busy ? <><span className="spinner" aria-hidden /> Planning…</> : "Plan routes"}
       </button>
 
       <div className="examples">
         <span>Try:</span>
         {EXAMPLES.map((example) => (
-          <button key={example.name} type="button" className="chip" disabled={loading} onClick={() => tryExample(example)}>
+          <button key={example.name} type="button" className="chip" disabled={busy} onClick={() => tryExample(example)}>
             {example.name}
           </button>
         ))}

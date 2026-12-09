@@ -4,7 +4,9 @@ The request flow, the frontend's performance choices and the assumptions behind 
 
 ## Request flow
 
-1. `serializers.py` validates the input (departure within the forecast range, load 0–80,000 lb, interval 10/25/50).
+0. The form (`frontend/src/validation.ts`) checks the same rules first and looks up typed places, so only a trip that can
+   be planned is sent and the map flies only then. The API still checks everything itself.
+1. `serializers.py` validates the input (places given and found, not the same, departure not in the past and within the forecast range, load 0–80,000 lb, interval 10/25/50).
 2. `services/routing.py` asks OSRM for alternatives. When it returns fewer than 3, it routes through points pushed sideways
    off the trip (both sides, at 1/3, 1/2 and 2/3 of the way, 12%, 25% and 40% of the trip's length out, 3–150 mi), cuts out any spur
    (road driven out and back to touch the via point), and keeps a variant only if it is at most 1.5× the fastest time and shares at most 80% of

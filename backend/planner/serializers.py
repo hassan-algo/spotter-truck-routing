@@ -17,6 +17,8 @@ class PlaceField(serializers.Field):
 
     def to_internal_value(self, data):
         if isinstance(data, str):
+            if not data.strip():
+                raise serializers.ValidationError("Enter a place.")
             matches = search_places(data, limit=1)
             if not matches:
                 raise serializers.ValidationError(f"Could not find a place called '{data}'.")

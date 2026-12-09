@@ -11,6 +11,7 @@ interface Props {
   value: PlaceValue;
   onChange: (value: PlaceValue) => void;
   placeholder: string;
+  error?: string; // shown under the box
 }
 
 const DEBOUNCE_MS = 200;
@@ -18,7 +19,7 @@ const DEBOUNCE_MS = 200;
 const answered = new Map<string, Place[]>();
 
 /** A text box with place suggestions (an ARIA combobox). */
-export default function PlaceInput({ label, value, onChange, placeholder }: Props) {
+export default function PlaceInput({ label, value, onChange, placeholder, error }: Props) {
   const id = useId();
   const [suggestions, setSuggestions] = useState<Place[]>([]);
   const [open, setOpen] = useState(false);
@@ -104,6 +105,8 @@ export default function PlaceInput({ label, value, onChange, placeholder }: Prop
         aria-autocomplete="list"
         aria-activedescendant={active >= 0 ? `${id}-opt-${active}` : undefined}
         aria-busy={searching}
+        aria-invalid={!!error}
+        aria-describedby={error ? `${id}-error` : undefined}
         autoComplete="off"
         placeholder={placeholder}
         value={value.text}
@@ -112,7 +115,8 @@ export default function PlaceInput({ label, value, onChange, placeholder }: Prop
         onFocus={() => suggestions.length > 0 && setOpen(true)}
         onBlur={() => setOpen(false)}
       />
-      {searching && <span className="place-searching" aria-hidden />}
+      {searching && !error && <span className="place-searching" aria-hidden />}
+      {error && <p id={`${id}-error`} className="field-error">{error}</p>}
       {showList && (
         <ul id={listId} role="listbox" className="suggestions">
           {suggestions.map((place, i) => (

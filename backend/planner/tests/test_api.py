@@ -184,6 +184,19 @@ class PlanEndpointTests(SimpleTestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn(field, response.json())
 
+    @mock.patch("planner.serializers.search_places", return_value=[])
+    def test_rejects_a_blank_or_unknown_place_by_name(self, _):
+        for text, message in (("  ", "Enter a place."), ("Nowhereville", "Could not find a place called 'Nowhereville'.")):
+            with self.subTest(text=text):
+                response = self.post({**self.body, "destination": text})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["destination"], [message])
+
+    def test_rejects_a_departure_too_far_ahead(self):
+        response = self.post({**self.body, "departure": (datetime.now(timezone.utc) + timedelta(days=8)).isoformat()})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("within 7 days", response.json()["departure"][0])
+
     def test_rejects_same_origin_and_destination(self):
         response = self.post({**self.body, "destination": self.body["origin"]})
         self.assertEqual(response.status_code, 400)

@@ -142,7 +142,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-export function searchPlaces(query: string, signal: AbortSignal): Promise<Place[]> {
+export function searchPlaces(query: string, signal?: AbortSignal): Promise<Place[]> {
   return request<Place[]>(`/api/geocode?q=${encodeURIComponent(query)}`, { signal });
 }
 
