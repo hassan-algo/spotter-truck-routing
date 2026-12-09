@@ -138,8 +138,9 @@ button.primary:disabled { opacity: 0.65; cursor: default; }
 .route-name { font-weight: 650; font-size: 15px; }
 .badge { font-size: 11.5px; font-weight: 650; color: #fff; background: var(--brand); padding: 2px 8px; border-radius: 99px; }
 .route-stats { display: grid !important; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 8px; }
-.route-stats span { font-size: 12px; color: var(--ink-soft); display: grid; }
+.route-stats span { font-size: 12px; color: var(--ink-soft); display: grid; align-content: start; }
 .route-stats strong { font-size: 14px; color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.time-cost { font-size: 12.5px; font-weight: 600; color: #93370d; margin-top: -4px; }
 .risk-bar { display: flex !important; height: 10px; border-radius: 5px; overflow: hidden; background: #edf0f2; gap: 1px; }
 .risk-bar span { display: block; min-width: 3px; }
 .risk-breakdown { display: flex !important; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; font-variant-numeric: tabular-nums; }

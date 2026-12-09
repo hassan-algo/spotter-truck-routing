@@ -7,7 +7,7 @@ given the weather forecast along the way, the load weight and the travel time.
 
 **Demo video:** _Loom link to come_
 
-![Denver to Billings with a 44,000 lb load: three routes, risk-coloured checkpoints and the corridor forecast heatmap](docs/planned-trip.png)
+![Cheyenne to Salt Lake City with an 80,000 lb load: three routes, Route B recommended at +1h 24m driving over the fastest, with risk-coloured checkpoints and the corridor forecast heatmap](docs/planned-trip.png)
 
 Enter an origin, a destination, a departure time and a load. The app:
 

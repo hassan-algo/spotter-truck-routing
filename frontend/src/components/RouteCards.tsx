@@ -64,15 +64,16 @@ function RouteCard({ route, plan, selected, onSelect }: {
         </span>
         <span className="route-stats">
           <span><strong>{formatMiles(route.distance_mi)}</strong>distance</span>
-          <span>
-            <strong>{formatDuration(route.duration_s)}</strong>
-            {isBest && extraS > 0 ? `driving, +${formatDuration(extraS)} vs Route ${fastestId}` : "driving"}
-          </span>
+          <span><strong>{formatDuration(route.duration_s)}</strong>driving</span>
           <span>
             <strong>{formatTime(route.arrival)}</strong>
             {route.rest_stops > 0 ? `arrival, incl. ${route.rest_stops} × 10 h rest` : "arrival"}
           </span>
         </span>
+        {/* Its own line: in the narrow driving column it wrapped over three lines. */}
+        {isBest && extraS > 0 && (
+          <span className="time-cost">+{formatDuration(extraS)} driving vs Route {fastestId}, the fastest</span>
+        )}
         <RiskBar milesByLevel={miles} />
         <span className="risk-breakdown">
           {miles.map((m, level) => m > 0 && (
