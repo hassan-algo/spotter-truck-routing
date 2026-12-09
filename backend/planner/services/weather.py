@@ -6,10 +6,12 @@ number of API calls down and makes the cache effective. Many locations go in
 one request (Open-Meteo accepts comma-separated coordinates), and each
 location's forecast is cached per UTC day for 30 minutes.
 
-Open-Meteo's free tier allows 600 locations a minute. A very long trip at a
-10 mile interval can need more; the answer is then a clear "rate-limited"
-error, and every chunk that did arrive stays cached, so the same plan a
-minute later only fetches what is left.
+Open-Meteo's free tier allows 600 locations a minute. So that one plan never
+needs more than MAX_LOCATIONS of them, a long trip uses a coarser grid
+(0.2, 0.3 ... degrees): neighbouring checkpoints then share one forecast,
+while the checkpoints themselves stay where the user asked. If the provider
+still says "too many requests" (e.g. several plans in one minute), the answer
+is a clear "rate-limited" error, and every chunk that did arrive stays cached.
 
 Units: wind_speed_10m in mph; rain, showers and snowfall in inches for the
 hour (so in/hr). Rain risk uses rain + showers (liquid precipitation); snow
@@ -19,6 +21,7 @@ risk uses snowfall depth.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
 from django.core.cache import cache
@@ -29,6 +32,8 @@ from .http import Deadline, RateLimitedError, get_json
 
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 CELL_DEG = 0.1
+GRID_SIZES_DEG = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0)  # multiples of 0.1, so cache keys stay exact
+MAX_LOCATIONS = 350  # per plan, well under the free tier's 600 a minute
 LOCATIONS_PER_REQUEST = 100
 CACHE_TTL_S = 30 * 60
 RATE_LIMITED = "Weather provider is rate-limited; wait a minute or use 25/50 mi."
@@ -37,8 +42,28 @@ Cell = tuple[float, float]
 DaySeries = list[Weather]  # 24 entries, one per UTC hour
 
 
-def snap(point: LatLon) -> Cell:
-    return (round(round(point[0] / CELL_DEG) * CELL_DEG, 1), round(round(point[1] / CELL_DEG) * CELL_DEG, 1))
+def snap(point: LatLon, size: float = CELL_DEG) -> Cell:
+    """The centre of the grid cell (of `size` degrees) that holds `point`."""
+    return (round(round(point[0] / size) * size, 1), round(round(point[1] / size) * size, 1))
+
+
+def grid_size(points: list[LatLon]) -> float:
+    """The finest grid on which these points need at most MAX_LOCATIONS forecasts."""
+    for size in GRID_SIZES_DEG:
+        if len({snap(p, size) for p in points}) <= MAX_LOCATIONS:
+            return size
+    return GRID_SIZES_DEG[-1]
+
+
+@dataclass(frozen=True)
+class ForecastGrid:
+    """Hourly forecasts for every cell of a grid of `cell_deg` degrees."""
+
+    cell_deg: float
+    by_cell: dict[Cell, dict[datetime, Weather]]
+
+    def at(self, point: LatLon, moment: datetime) -> Weather | None:
+        return self.by_cell.get(snap(point, self.cell_deg), {}).get(nearest_hour(moment))
 
 
 def nearest_hour(moment: datetime) -> datetime:
@@ -131,3 +156,9 @@ def get_forecasts(cells: set[Cell], start: datetime, end: datetime,
                     hours[moment] = weather
         result[cell] = hours
     return result
+
+
+def get_forecast_grid(points: list[LatLon], start: datetime, end: datetime, deadline: Deadline) -> ForecastGrid:
+    """Forecasts for all `points` (checkpoints and heatmap points), each cell fetched once."""
+    size = grid_size(points)
+    return ForecastGrid(size, get_forecasts({snap(p, size) for p in points}, start, end, deadline))

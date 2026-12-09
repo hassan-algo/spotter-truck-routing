@@ -13,7 +13,9 @@ from planner.domain.heatmap import corridor_grid, MAX_CELLS
 from planner.domain.risk import Weather
 from planner.services.http import Deadline, DeadlineExceededError, RateLimitedError
 from planner.services.routing import VARIANT_BUDGET_S, Route, find_routes, is_distinct
-from planner.services.weather import RATE_LIMITED, get_forecasts
+from planner.services.weather import (
+    CELL_DEG, MAX_LOCATIONS, RATE_LIMITED, ForecastGrid, get_forecasts, grid_size, snap,
+)
 
 
 def straight_route(lat: float, source="osrm") -> Route:
@@ -24,14 +26,14 @@ def straight_route(lat: float, source="osrm") -> Route:
 
 def fake_forecasts(windy_lat: float):
     """Calm weather everywhere except 50 mph wind on the row of cells at `windy_lat`."""
-    def get_forecasts(cells, start, end, deadline):
+    def get_forecast_grid(points, start, end, deadline):
         hours = int((end - start).total_seconds() // 3600) + 2
         result = {}
-        for cell in cells:
+        for cell in {snap(p) for p in points}:
             wind = 50.0 if abs(cell[0] - windy_lat) < 0.05 else 5.0
             result[cell] = {start + timedelta(hours=h): Weather(wind, 0.0, 0.0) for h in range(-1, hours)}
-        return result
-    return get_forecasts
+        return ForecastGrid(CELL_DEG, result)
+    return get_forecast_grid
 
 
 class FakeResponse:
@@ -60,7 +62,7 @@ class PlanEndpointTests(SimpleTestCase):
         return self.client.post("/api/plan", json.dumps(body), content_type="application/json",
                                 HTTP_HOST="localhost")
 
-    @mock.patch("planner.trip_planner.get_forecasts", side_effect=fake_forecasts(windy_lat=40.0))
+    @mock.patch("planner.trip_planner.get_forecast_grid", side_effect=fake_forecasts(windy_lat=40.0))
     @mock.patch("planner.trip_planner.find_routes")
     def test_recommends_the_route_that_avoids_the_wind(self, find_routes, _):
         # Route A is the direct road through 50 mph wind (No Travel above 30,000 lb).
@@ -78,15 +80,39 @@ class PlanEndpointTests(SimpleTestCase):
         self.assertEqual(len(data["heatmap"]["cells"][0]["risk"]), 49)  # +0 .. +48 h
         self.assertEqual(len(data["notes"]), 2)  # fewer than 3 routes, and a via variant
         self.assertIsNone(data["warning"])  # route B is calm
+        self.assertIsNone(data["suggested_departure"])  # safe now: nothing to suggest
 
-    @mock.patch("planner.trip_planner.get_forecasts", side_effect=fake_forecasts(windy_lat=40.0))
+    @mock.patch("planner.trip_planner.get_forecast_grid", side_effect=fake_forecasts(windy_lat=40.0))
     @mock.patch("planner.trip_planner.find_routes")
     def test_warns_when_every_route_crosses_no_travel_weather(self, find_routes, _):
         find_routes.return_value = [straight_route(40.0)]
         data = self.post(self.body).json()
         self.assertIn("Do not depart", data["warning"])
+        # The wind never stops, so no later departure helps either.
+        self.assertEqual(data["suggested_departure"], {
+            "time": None, "route_id": None, "reason": "No safe window in the next 48 h; Route A is the least risky now."})
 
-    @mock.patch("planner.trip_planner.get_forecasts", side_effect=fake_forecasts(windy_lat=40.0))
+    @mock.patch("planner.trip_planner.find_routes")
+    def test_suggests_the_first_departure_after_a_storm(self, find_routes):
+        # A storm everywhere until departure + 3 h, calm afterwards. The trip takes 100 minutes.
+        departure = datetime.fromisoformat(self.body["departure"])
+        storm_ends = departure + timedelta(hours=3)
+
+        def get_forecast_grid(points, start, end, deadline):
+            hours = [start + timedelta(hours=h) for h in range(60)]
+            return ForecastGrid(CELL_DEG, {snap(p): {h: Weather(50.0 if h < storm_ends else 5.0, 0, 0) for h in hours}
+                                           for p in points})
+
+        find_routes.return_value = [straight_route(40.0), straight_route(41.0, "via-variant")]
+        with mock.patch("planner.trip_planner.get_forecast_grid", side_effect=get_forecast_grid):
+            data = self.post(self.body).json()
+        self.assertIsNotNone(data["warning"])
+        suggestion = data["suggested_departure"]
+        # Leaving 1 or 2 h later still meets the storm at the start; 3 h later misses it.
+        self.assertEqual(datetime.fromisoformat(suggestion["time"]), storm_ends)
+        self.assertEqual(suggestion["route_id"], "A")
+
+    @mock.patch("planner.trip_planner.get_forecast_grid", side_effect=fake_forecasts(windy_lat=40.0))
     @mock.patch("planner.trip_planner.find_routes")
     def test_heatmap_has_49_hourly_frames(self, find_routes, _):
         find_routes.return_value = [straight_route(41.0)]
@@ -102,12 +128,13 @@ class PlanEndpointTests(SimpleTestCase):
         departure = datetime.fromisoformat(self.body["departure"])
         windy_hour = departure + timedelta(hours=1)
 
-        def get_forecasts(cells, start, end, deadline):
+        def get_forecast_grid(points, start, end, deadline):
             hours = [start + timedelta(hours=h) for h in range(60)]
-            return {cell: {h: Weather(50.0 if h == windy_hour else 5.0, 0, 0) for h in hours} for cell in cells}
+            return ForecastGrid(CELL_DEG, {snap(p): {h: Weather(50.0 if h == windy_hour else 5.0, 0, 0) for h in hours}
+                                           for p in points})
 
         find_routes.return_value = [straight_route(40.0)]
-        with mock.patch("planner.trip_planner.get_forecasts", side_effect=get_forecasts):
+        with mock.patch("planner.trip_planner.get_forecast_grid", side_effect=get_forecast_grid):
             checkpoints = self.post(self.body).json()["routes"][0]["checkpoints"]
         # A checkpoint every 10 miles = every 10 minutes. ETAs from +30 min to +80 min round to +1 h.
         levels = {round(cp["mile"]): cp["level"] for cp in checkpoints}
@@ -171,6 +198,15 @@ class WeatherParsingTests(SimpleTestCase):
         with mock.patch("planner.services.http.session.get", return_value=FakeResponse(429, {})):
             with self.assertRaisesMessage(RateLimitedError, RATE_LIMITED):
                 get_forecasts({(40.0, -100.0)}, start, start, Deadline(10))
+
+    def test_long_trips_use_a_coarser_grid_to_stay_under_the_location_cap(self):
+        short = [(40.0, -100.0 + i * 0.15) for i in range(100)]  # ~800 miles of checkpoints
+        self.assertEqual(grid_size(short), 0.1)
+        long = [(lat, -120.0 + i * 0.15) for i in range(330) for lat in (35.0, 36.0)]  # two 2,600-mile routes
+        size = grid_size(long)
+        self.assertGreater(size, 0.1)
+        self.assertLessEqual(len({snap(p, size) for p in long}), MAX_LOCATIONS)
+        self.assertEqual(snap((40.04, -100.26), 0.3), (39.9, -100.2))  # cells stay on 0.1 multiples
 
     def test_no_request_is_started_after_the_deadline(self):
         start = datetime(2026, 12, 10, 6, tzinfo=timezone.utc)

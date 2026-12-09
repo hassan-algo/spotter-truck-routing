@@ -7,20 +7,22 @@ domain logic. It returns plain dicts ready to be sent as JSON.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .domain.checkpoints import Checkpoint, place_checkpoints, truck_durations
 from .domain.geo import METERS_PER_MILE, simplify
 from .domain.heatmap import HEATMAP_HOURS, corridor_grid
-from .domain.recommendation import recommend, summarize_route
+from .domain.recommendation import RouteRiskSummary, recommend, summarize_route
 from .domain.risk import RiskLevel, Weather, assess
+from .serializers import MAX_DAYS_AHEAD
 from .services.geocoding import Place
 from .services.http import Deadline, UpstreamError
 from .services.routing import find_routes
-from .services.weather import get_forecasts, nearest_hour, snap
+from .services.weather import ForecastGrid, get_forecast_grid, nearest_hour
 
 ROUTE_NAMES = "ABC"
 PLAN_BUDGET_S = 40.0  # the whole plan must finish well inside the 60 s serverless limit
+SUGGESTION_WINDOW_H = 48  # how far ahead to look for a safer departure
 
 
 @dataclass(frozen=True)
@@ -32,8 +34,8 @@ class TripRequest:
     interval_mi: int
 
 
-def _weather_at(forecasts, position, moment: datetime) -> Weather:
-    weather = forecasts.get(snap(position), {}).get(nearest_hour(moment))
+def _weather_at(forecasts: ForecastGrid, position, moment: datetime) -> Weather:
+    weather = forecasts.at(position, moment)
     if weather is None:
         raise UpstreamError("Weather forecast is not available for part of this trip")
     return weather
@@ -76,6 +78,39 @@ def _heatmap(grid, forecasts, start: datetime, load_lb: float, lat_step: float, 
             "cells": cells}
 
 
+def _score(routes, all_checkpoints, forecasts, load_lb: float, shift: timedelta) -> list[RouteRiskSummary]:
+    """Route summaries if the truck left `shift` later. The rest stops depend only on driving
+    time, so every ETA simply moves by `shift`; positions and driving times stay the same."""
+    summaries = []
+    for name, route, checkpoints in zip(ROUTE_NAMES, routes, all_checkpoints):
+        levels = [(cp.mile, assess(_weather_at(forecasts, cp.position, cp.eta + shift), load_lb).level)
+                  for cp in checkpoints]
+        summaries.append(summarize_route(name, route.distance_m / METERS_PER_MILE, checkpoints[-1].driving_s, levels))
+    return summaries
+
+
+def _suggest_departure(score, departure: datetime, best_now: str) -> dict:
+    """The earliest later departure (in whole hours) at which the recommended route has no
+    Severe or No Travel miles. `score(shift)` gives the route summaries for that delay."""
+    latest = datetime.now(timezone.utc) + timedelta(days=MAX_DAYS_AHEAD)  # what the API accepts
+    checked = 0
+    for hours in range(1, SUGGESTION_WINDOW_H + 1):
+        shift = timedelta(hours=hours)
+        if departure + shift > latest:
+            break
+        try:
+            recommendation = recommend(score(shift))
+        except UpstreamError:  # past the end of the fetched forecast
+            break
+        checked = hours
+        if recommendation.warning is None:
+            return {"time": (departure + shift).isoformat(), "route_id": recommendation.best_route_id,
+                    "reason": f"Route {recommendation.best_route_id} has no Severe or No Travel miles "
+                              f"if you leave {hours} h later."}
+    return {"time": None, "route_id": None,
+            "reason": f"No safe window in the next {checked} h; Route {best_now} is the least risky now."}
+
+
 def plan_trip(request: TripRequest) -> dict:
     origin = (request.origin.lat, request.origin.lon)
     destination = (request.destination.lat, request.destination.lon)
@@ -92,12 +127,12 @@ def plan_trip(request: TripRequest) -> dict:
     heat_start = nearest_hour(request.departure)
     last_arrival = max(cps[-1].eta for cps in all_checkpoints)
 
-    # One batched forecast lookup for every checkpoint and every heatmap point. Snapping to the
-    # 0.1 degree weather grid and using a set means each grid cell is fetched once, however many
-    # checkpoints (of any route) or heatmap points fall in it.
-    cells = {snap(cp.position) for cps in all_checkpoints for cp in cps} | {snap(p) for p in grid}
-    forecasts = get_forecasts(cells, heat_start, max(last_arrival, heat_start + timedelta(hours=HEATMAP_HOURS)),
-                              deadline)
+    # One batched forecast lookup for every checkpoint (of every route) and every heatmap point;
+    # points in the same weather grid cell share one forecast. The hours run on past the arrival
+    # so that later departures can be checked too (more hours per location, not more locations).
+    points = [cp.position for cps in all_checkpoints for cp in cps] + grid
+    forecast_end = max(last_arrival + timedelta(hours=SUGGESTION_WINDOW_H), heat_start + timedelta(hours=HEATMAP_HOURS))
+    forecasts = get_forecast_grid(points, heat_start, forecast_end, deadline)
 
     routes_json, summaries = [], []
     for name, route, checkpoints in zip(ROUTE_NAMES, routes, all_checkpoints):
@@ -124,6 +159,11 @@ def plan_trip(request: TripRequest) -> dict:
         })
 
     recommendation = recommend(summaries)
+    suggestion = None
+    if recommendation.warning:
+        suggestion = _suggest_departure(
+            lambda shift: _score(routes, all_checkpoints, forecasts, request.load_lb, shift),
+            request.departure, recommendation.best_route_id)
     notes = []
     if len(routes) < 3:
         notes.append(f"Only {len(routes)} distinct route(s) exist between these places; "
@@ -146,6 +186,7 @@ def plan_trip(request: TripRequest) -> dict:
             "reasons": recommendation.reasons,
         },
         "warning": recommendation.warning,
+        "suggested_departure": suggestion,
         "heatmap": _heatmap(grid, forecasts, heat_start, request.load_lb, lat_step, lon_step),
         "notes": notes,
     }
