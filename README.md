@@ -8,11 +8,11 @@ given the weather forecast along the way, the load weight and the travel time.
 Enter an origin, a destination, a departure time and a load. The app:
 
 1. finds 3 route options;
-2. places a weather checkpoint every 10, 25 or 50 miles and estimates when the truck reaches each one;
+2. places a weather checkpoint every 10, 25 or 50 miles and estimates when the truck reaches each one, including hours-of-service breaks and rests;
 3. reads the hourly forecast for that place at that time, and rates wind, rain and snow with the risk table and the load rules;
-4. recommends a route by fewest Severe miles, then fewest High miles, then lowest average risk, then shortest time;
+4. recommends a route by fewest Severe miles, then fewest High miles, then lowest average risk, then shortest time, and warns when even the best route is not safe;
 5. draws the routes, the checkpoints (coloured by risk, with ETA and weather in a popup) and route summaries on a map;
-6. shows a weather-risk heatmap along the trip corridor with a 0–48 hour forecast slider.
+6. shows a weather-risk heatmap along the trip corridor with a 0–48 hour forecast slider that also moves a truck along each route.
 
 ## Running it locally
 
@@ -23,12 +23,13 @@ Requirements: Python 3.12+ and Node 20+.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cd backend
-python manage.py test          # 38 tests
+python manage.py test          # 52 tests
 python manage.py runserver
 
 # Frontend (http://localhost:5173), in a second terminal
 cd frontend
 npm install
+npm test                       # 7 vitest tests
 npm run dev                    # proxies /api to the Django server
 ```
 
@@ -69,10 +70,11 @@ api/index.py  Vercel entry point that serves the Django WSGI app
 A place is either a picked suggestion (`label`, `lat`, `lon`) or plain text, which the API geocodes.
 The response holds:
 
-- `routes[]`: geometry as `[lon, lat]` pairs, distance, truck driving time, arrival, and the checkpoints
+- `routes[]`: geometry as `[lon, lat]` pairs, distance, truck driving time, the number of 10-hour rests (`rest_stops`), arrival, and the checkpoints
   (mile, position, ETA, wind/rain/snow, risk level 0–4 and the reasons), plus a summary with miles per risk level
   and the distance-weighted average risk;
 - `recommendation`: the chosen route, the full ranking and, for every other route, the first criterion that separates it from the winner;
+- `warning`: `null`, or a message when even the best route crosses No Travel weather ("Do not depart at this time") or Severe weather (a softer warning);
 - `heatmap`: a grid of points within 40 miles of any route, each with 49 hourly risk values (departure hour +0 h to +48 h);
 - `notes`: anything the user should know, e.g. when a third route had to be built from a via point.
 
@@ -82,11 +84,18 @@ The response holds:
 2. `services/routing.py` asks OSRM for alternatives. When it returns fewer than 3, it routes through points pushed sideways
    off the middle of the trip and keeps a variant only if it is at most 1.5× the fastest time and shares at most 80% of its length with routes already kept.
 3. `domain/checkpoints.py` caps each road segment at 65 mph (a truck, not the car profile) and places checkpoints at mile 0,
-   every N miles and at the destination, each with an interpolated ETA.
+   every N miles and at the destination. Each ETA is the departure plus the driving time to it plus the hours-of-service stops
+   before it (`with_rest_stops()`: a 30-minute break after 8 hours of driving, a 10-hour rest after 11).
 4. `domain/heatmap.py` builds the corridor grid; the grid gets coarser until it has at most 120 points, so a long trip costs the same as a short one.
-5. `services/weather.py` fetches the forecast for every checkpoint and every heatmap point in one batched Open-Meteo call
-   (locations snapped to a 0.1° grid and cached for 30 minutes). Each checkpoint uses the forecast hour nearest its ETA.
-6. `domain/risk.py` rates the weather; `domain/recommendation.py` summarises and ranks the routes.
+5. `services/weather.py` fetches the forecast for every checkpoint and every heatmap point in batched Open-Meteo calls
+   (100 locations per request). Every location is snapped to a 0.1° grid and collected in a set, so checkpoints of any route and heatmap
+   points that fall in the same cell share one forecast; forecasts are cached for 30 minutes. Each checkpoint uses the forecast hour nearest its ETA.
+6. `domain/risk.py` rates the weather; `domain/recommendation.py` summarises and ranks the routes and sets the warning.
+
+**Time budget.** Each plan has a 40-second budget (`Deadline` in `services/http.py`), well inside Vercel's 60-second limit.
+Every outside call times out after 8 s and is retried at most once; no call starts after the budget is spent; via-point
+variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a provider fails, 503 when one is rate-limited
+(HTTP 429), 504 when the budget runs out, and the frontend turns each into plain advice.
 
 ### Frontend
 
@@ -96,6 +105,9 @@ The response holds:
   Moving the slider only sets a `risk` feature-state on each cell; the fill colour and opacity are read from that state in the
   layer's paint expression. No new request, no new geometry, no layer rebuild, so the slider stays at the display's frame rate.
 - Checkpoints are drawn as a circle layer on the GPU, not as DOM markers, so a 10-mile interval (hundreds of points) stays fast.
+- **Truck position:** for the slider's hour, each route's truck is placed between the two checkpoints whose ETAs surround that time
+  (`positionAt()` in `map/geojson.ts`). The three trucks are one GeoJSON source of three points, updated with `setData`.
+- Low heatmap cells are transparent. Hovering a cell shows its wind, rain, snow and level for the slider's hour, from the data already loaded.
 - The route cards and the form are memoised, so moving the slider re-renders only the slider and the map component.
 - The autocomplete is debounced (250 ms) and cancels stale requests.
 
@@ -122,6 +134,12 @@ The response holds:
 - **Ranking.** Exactly the brief's order: fewest Severe miles, fewest High miles, lowest average risk, shortest travel time. One precondition
   is added in front: a route with any No Travel miles ranks behind every route without them (fewest No Travel miles first).
   Among routes with no No Travel miles this is the brief's order unchanged. Miles are compared at 0.1 mi and averages at 0.01, so rounding noise never decides.
+  When travel time decides, the reason says so: "Same Severe/High miles and average risk; shorter travel time (…)".
+- **No safe route.** If even the best route has No Travel miles, the app says "Every option crosses No Travel weather. Do not depart at this time." in a red banner
+  and labels that route "Least risky" instead of "Recommended". If it has Severe miles (but no No Travel), a softer warning is shown.
+- **Hours of service (simplified).** A 30-minute break after 8 hours of driving and a 10-hour rest after 11 hours of driving, repeated.
+  The 14-hour on-duty window, the 70-hour / 8-day cycle, loading time and the sleeper-berth split are not modelled. The route card shows
+  the driving time, and the arrival includes the stops ("incl. N × 10 h rest").
 - **The third route.** OSRM often returns only 2 alternatives on long trips (Chicago → Denver is one). The third option is then built
   by routing through a point to the side of the main route, and the response says so in `notes`. If the road network has no reasonable third option, fewer routes are shown, with a note.
 - **Truck speed.** The public routing servers use a car profile, so every segment is capped at 65 mph for the ETA.
@@ -135,17 +153,21 @@ The response holds:
 | Wind, rain and snow thresholds | `WIND_BANDS_MPH`, `RAIN_BANDS_IN_HR`, `SNOW_BANDS_IN_HR` and `classify()` in `backend/planner/domain/risk.py` | `tests/test_risk.py` (wind, rain and snow bands) |
 | ≥ 55 mph → No Travel for any load | `Band(RiskLevel.NO_TRAVEL, 55)` in `WIND_BANDS_MPH` | `test_risk.py` |
 | 45–54 mph + > 30,000 lb → No Travel; 35–44 mph + > 40,000 lb → Severe | `wind_level()` in `risk.py` | `test_risk.py` (each load rule, at and over the weight limit) |
-| Sample every 10 / 25 / 50 miles at the truck's ETA | `place_checkpoints()` and `truck_durations()` in `domain/checkpoints.py`; forecast lookup in `trip_planner.py` | `tests/test_checkpoints.py` |
+| Sample every 10 / 25 / 50 miles at the truck's ETA | `place_checkpoints()`, `truck_durations()` and `with_rest_stops()` in `domain/checkpoints.py`; forecast lookup in `trip_planner.py` | `tests/test_checkpoints.py` (incl. hours of service); `test_api.py` (each checkpoint uses the forecast hour nearest its ETA) |
 | Recommendation order | `CRITERIA`, `ranking_key()` and `recommend()` in `domain/recommendation.py` | `tests/test_recommendation.py` (every tie-break) |
-| 3 route options | `find_routes()` in `services/routing.py` | `test_api.py` (a shared road is not distinct, a parallel road is) |
-| 0–48 h corridor heatmap | `domain/heatmap.py` and `_heatmap()` in `trip_planner.py`; slider in `frontend/src/components/MapView.tsx` | `test_api.py` (grid cap; end to end with fake routing and weather) |
+| 3 route options | `find_routes()` in `services/routing.py` | `test_api.py` (a shared road is not distinct, a parallel road is; variants that repeat a road or detour too far are rejected) |
+| 0–48 h corridor heatmap | `domain/heatmap.py` and `_heatmap()` in `trip_planner.py`; slider in `frontend/src/components/MapView.tsx` | `test_api.py` (grid cap; 49 frames per cell; end to end with fake routing and weather) |
+| Weather data and provider limits | `services/weather.py`, `services/http.py` | `test_api.py` (parsing, 429 → 503, no call after the deadline) |
 
 ## Limits
 
-- **No hours-of-service rest breaks.** ETAs assume continuous driving; a real 11-hour driving limit and 30-minute breaks would push later checkpoints later.
+- **Simplified hours of service.** See Assumptions; the stops are placed exactly when the limit is reached, not at a real truck stop.
 - **Car routing, capped speed.** The routes come from a car profile; truck restrictions (low bridges, weight limits, hazmat) are not considered. The 65 mph cap is an approximation.
 - **Forecast resolution.** Weather is hourly and on a ~7-mile grid; conditions between checkpoints are represented by the nearest checkpoint.
-- **Public, free services.** OSRM, Photon and Open-Meteo are rate-limited public endpoints. Responses are cached and failures return a clear error, but a busy server can slow a plan down.
+- **Public, free services.** OSRM, Photon and Open-Meteo are rate-limited public endpoints. Open-Meteo's free tier allows about 600 locations a minute.
+  A coast-to-coast trip at a 10-mile interval needs more than that (New York → Los Angeles is about 730), so the first try can end with
+  "Weather provider is rate-limited; wait a minute or use 25/50 mi". The forecasts that did arrive stay cached, so the same plan a minute later
+  only fetches the rest. The cache is in memory per server instance (no Redis or paid plan, by design for this exercise).
 - **Heatmap size.** The corridor grid is capped at 120 points, so on very long trips each cell covers a larger area.
 - **No storage.** The API is stateless; the cache is in memory per server instance.
 
@@ -156,6 +178,6 @@ The app is one Vercel project. `vercel.json` builds the frontend into `frontend/
 
 | Variable | Value |
 | --- | --- |
-| `DJANGO_DEBUG` | `0` |
+| `DJANGO_DEBUG` | `0` (also the default when Vercel's `VERCEL` variable is set) |
 | `DJANGO_SECRET_KEY` | a random secret (required when `DJANGO_DEBUG=0`) |
 | `DJANGO_ALLOWED_HOSTS` | the deployment's host names, comma-separated |
