@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import maplibregl, { type GeoJSONSource, type LngLatBoundsLike } from "maplibre-gl";
+import maplibregl, { type CanvasSource, type GeoJSONSource, type LngLatBoundsLike } from "maplibre-gl";
 import type { Point } from "geojson";
 import type { Place, Plan } from "../api";
 import { escapeHtml, formatTime } from "../format";
 import {
-  EMPTY, arcCoordinates, checkpointsGeoJson, endpointsGeoJson, heatCellsGeoJson, placesGeoJson, routeLabelsGeoJson, routesGeoJson,
-  routeTracks, trucksGeoJson,
+  EMPTY, type HeatGrid, arcCoordinates, checkpointsGeoJson, endpointsGeoJson, heatCellAt, heatGrid, heatPixels, placesGeoJson,
+  routeLabelsGeoJson, routesGeoJson, routeTracks, trucksGeoJson,
 } from "../map/geojson";
 import { RISK_COLORS, RISK_LABELS } from "../risk";
 
@@ -38,7 +38,7 @@ const byLevel = (value: maplibregl.ExpressionSpecification, alpha = 1) =>
 // plain number. MapLibre animates plain numbers on the GPU (a "-transition"), which is how the
 // routes and heatmap fade in and out without rebuilding any data.
 const FADED: [layer: string, property: string][] = [
-  ["heat", "fill-opacity"],
+  ["heat", "raster-opacity"],
   ["route-casing", "line-opacity"],
   ["route-line", "line-opacity"],
   ["route-label", "text-opacity"],
@@ -99,30 +99,40 @@ function setRoutesOpacity(map: maplibregl.Map, opacity: number, duration: number
   }
 }
 
+/** Sends the heatmap canvas's new pixels to the map: a tiny texture upload and one repaint. */
+function refreshHeat(map: maplibregl.Map) {
+  const source = map.getSource("heat") as CanvasSource | undefined;
+  if (!source?.play) return; // not added yet
+  source.play();
+  source.pause();
+}
+
 function pulseMarker(place: Place): maplibregl.Marker {
   const element = document.createElement("div");
   element.className = "pin-pulse";
   return new maplibregl.Marker({ element }).setLngLat([place.lon, place.lat]);
 }
 
-function addLayers(map: maplibregl.Map) {
-  for (const id of ["heat", "routes", "route-labels", "checkpoints", "endpoints", "trucks", "preview"]) {
+function addLayers(map: maplibregl.Map, heatCanvas: HTMLCanvasElement) {
+  // The heatmap is a canvas the map stretches over the corridor (see heatGrid); it starts as one
+  // blank pixel somewhere harmless.
+  map.addSource("heat", {
+    type: "canvas",
+    canvas: heatCanvas,
+    animate: false,
+    coordinates: [[-100, 40], [-99, 40], [-99, 39], [-100, 39]],
+  });
+  for (const id of ["routes", "route-labels", "checkpoints", "endpoints", "trucks", "preview"]) {
     map.addSource(id, { type: "geojson", data: EMPTY });
   }
   // The heatmap sits under the basemap's place names so they stay readable.
   const firstLabel = map.getStyle().layers.find((layer) => layer.type === "symbol")?.id;
-  const heatRisk: maplibregl.ExpressionSpecification = ["coalesce", ["feature-state", "risk"], 0];
   map.addLayer({
     id: "heat",
-    type: "fill",
+    type: "raster",
     source: "heat",
-    paint: {
-      // Low cells are fully transparent, so only weather that matters shows on the map.
-      "fill-color": ["match", heatRisk, 0, "rgba(0,0,0,0)", 1, rgba(RISK_COLORS[1], 0.38),
-        2, rgba(RISK_COLORS[2], 0.46), 3, rgba(RISK_COLORS[3], 0.54), rgba(RISK_COLORS[4], 0.6)],
-      "fill-opacity": 1,
-      "fill-antialias": false,
-    },
+    // Linear resampling blends each pixel (cell) into its neighbours, so there are no square edges.
+    paint: { "raster-opacity": 1, "raster-resampling": "linear", "raster-fade-duration": 0 },
   }, firstLabel);
 
   const selected: maplibregl.ExpressionSpecification = ["get", "selected"];
@@ -273,6 +283,7 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
   const hourRef = useRef(hour);
   const onSelectRef = useRef(onSelectRoute);
   const heatTooltip = useRef<{ popup: maplibregl.Popup; cell: number | null } | null>(null);
+  const heatCanvas = useRef<HTMLCanvasElement | null>(null);
   const [ready, setReady] = useState(false);
   // The camera choreography for a new trip.
   const tripId = useRef<number | null>(null); // the pending trip the map has started on
@@ -287,6 +298,9 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
   hourRef.current = heatHour;
   onSelectRef.current = onSelectRoute;
   const tracks = useMemo(() => (plan ? routeTracks(plan) : []), [plan]);
+  const grid = useMemo(() => (plan ? heatGrid(plan.heatmap) : null), [plan]);
+  const gridRef = useRef<HeatGrid | null>(grid);
+  gridRef.current = grid;
 
   // Create the map once.
   useEffect(() => {
@@ -299,6 +313,9 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     mapRef.current = map;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    heatCanvas.current = canvas;
 
     // Any move from the user's own input (drag, wheel, pinch, the zoom buttons) carries its DOM event.
     const markUserMove = (event: { originalEvent?: unknown }) => {
@@ -308,6 +325,8 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     map.on("dragstart", markUserMove);
     map.on("zoomstart", markUserMove);
     map.on("moveend", () => {
+      // The heatmap texture is only refreshed while its image is on screen; catch up after a pan.
+      if (gridRef.current) refreshHeat(map);
       const ended = flight.current;
       if (!ended) return;
       flight.current = null;
@@ -316,7 +335,7 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     });
 
     map.on("load", () => {
-      addLayers(map);
+      addLayers(map, canvas);
       setReady(true);
     });
 
@@ -336,26 +355,30 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
       const id = event.features?.[0]?.properties?.id;
       if (id) onSelectRef.current(id);
     });
-    // Hovering a heatmap cell shows its forecast for the slider's hour, from data the map already has.
+    // Hovering the heatmap shows the forecast of the cell under the mouse for the slider's hour, from
+    // data the map already has. The cell comes from the mouse's lng/lat, as the image is one pixel per cell.
     const tooltip = {
       popup: new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: "heat-tooltip", offset: 12 }),
       cell: null as number | null,
     };
     heatTooltip.current = tooltip;
-    map.on("mousemove", "heat", (event) => {
+    const hideTooltip = () => {
+      tooltip.cell = null;
+      tooltip.popup.remove();
+    };
+    map.on("mousemove", (event) => {
       const current = planRef.current;
-      const id = event.features?.[0]?.id;
-      if (!current || typeof id !== "number" || faded.current) return;
+      const cellGrid = gridRef.current;
+      const { lng, lat } = event.lngLat.wrap();
+      const id = current && cellGrid && !faded.current ? heatCellAt(cellGrid, lng, lat) : null;
+      if (id === null) return hideTooltip();
       if (id !== tooltip.cell) {
         tooltip.cell = id;
-        tooltip.popup.setHTML(heatTooltipHtml(current, id, hourRef.current));
+        tooltip.popup.setHTML(heatTooltipHtml(current!, id, hourRef.current));
       }
       tooltip.popup.setLngLat(event.lngLat).addTo(map);
     });
-    map.on("mouseleave", "heat", () => {
-      tooltip.cell = null;
-      tooltip.popup.remove();
-    });
+    map.on("mouseout", hideTooltip);
 
     for (const layer of ["checkpoints", "route-line"]) {
       map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
@@ -391,7 +414,11 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
   useEffect(() => {
     const map = mapRef.current;
     if (!ready || !map) return;
-    (map.getSource("heat") as GeoJSONSource).setData(plan ? heatCellsGeoJson(plan) : EMPTY);
+    const canvas = heatCanvas.current!;
+    canvas.width = grid?.cols ?? 1;
+    canvas.height = grid?.rows ?? 1;
+    if (grid) (map.getSource("heat") as CanvasSource).setCoordinates(grid.coordinates);
+    if (!grid) refreshHeat(map); // a resized canvas starts blank
     (map.getSource("endpoints") as GeoJSONSource).setData(plan ? endpointsGeoJson(plan) : EMPTY);
     (map.getSource("route-labels") as GeoJSONSource).setData(plan ? routeLabelsGeoJson(plan) : EMPTY);
     if (heatTooltip.current) {
@@ -424,7 +451,7 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
       reveal();
       fit();
     });
-  }, [ready, plan]);
+  }, [ready, plan, grid]);
 
   // A new trip while its plan loads: pins on both ends, a dashed line between them, and a
   // flight there, so the map is already over the area when the routes and heatmap fade in.
@@ -524,17 +551,23 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     (map.getSource("checkpoints") as GeoJSONSource).setData(plan ? checkpointsGeoJson(plan, selectedId) : EMPTY);
   }, [ready, plan, selectedId]);
 
-  // The slider's whole hour: recolour each heatmap cell in place. No new request, and the map
-  // itself is never rebuilt.
+  // The slider's hour: repaint the heatmap's few pixels in place (a fractional hour during playback
+  // cross-fades between whole hours). No new request, and the map itself is never rebuilt.
+  const heatImage = useMemo(() => (grid ? new ImageData(grid.cols, grid.rows) : null), [grid]);
   useEffect(() => {
     const map = mapRef.current;
-    if (!ready || !map || !plan) return;
-    plan.heatmap.cells.forEach((cell, id) => {
-      map.setFeatureState({ source: "heat", id }, { risk: cell.risk[heatHour] });
-    });
+    if (!ready || !map || !plan || !grid || !heatImage) return;
+    heatPixels(grid, plan.heatmap.cells, hour, heatImage.data);
+    heatCanvas.current!.getContext("2d")!.putImageData(heatImage, 0, 0);
+    refreshHeat(map);
+  }, [ready, plan, grid, heatImage, hour]);
+
+  // The tooltip follows the slider's whole hour.
+  useEffect(() => {
+    if (!plan) return;
     const tooltip = heatTooltip.current;
     if (tooltip?.cell != null) tooltip.popup.setHTML(heatTooltipHtml(plan, tooltip.cell, heatHour));
-  }, [ready, plan, heatHour]);
+  }, [plan, heatHour]);
 
   // The slider's exact (possibly fractional) hour: move the three trucks, one small GeoJSON source
   // of 3 points. During playback this runs every frame.
