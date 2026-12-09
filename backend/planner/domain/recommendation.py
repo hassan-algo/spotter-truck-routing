@@ -10,7 +10,11 @@ Ranking follows the assessment's order of preference:
   3. lowest average risk  4. shortest travel time
 with one precondition: a route that crosses any No Travel weather is ranked
 behind every route that does not (fewest No Travel miles first). Among routes
-with no No Travel miles this is exactly the order in the brief.
+with no No Travel miles this is the order in the brief, with one tolerance:
+averages within AVERAGE_EPSILON of the lowest (among routes tied on the miles)
+count as equal, so a much slower route cannot win on a sliver of average risk
+(which its extra calm miles dilute); travel time then decides. When the best
+route is slower than another, its reason says by how much ("+3h 36m driving").
 """
 
 from __future__ import annotations
@@ -23,6 +27,8 @@ from .risk import RiskLevel
 # (e.g. 12.000001 vs 12.0 miles) does not decide a recommendation.
 MILES_PRECISION = 1
 AVERAGE_PRECISION = 2
+# Averages this close (on the 0..4 scale) are "similar": 0.1 is e.g. a tenth of the route one level higher.
+AVERAGE_EPSILON = 0.1
 
 
 @dataclass(frozen=True)
@@ -95,12 +101,25 @@ def ranking_key(summary: RouteRiskSummary) -> tuple:
     return tuple(getter(summary) for _, getter, _ in CRITERIA)
 
 
+def ranking_keys(summaries: list[RouteRiskSummary]) -> dict[str, tuple]:
+    """Each route's ranking key, with similar averages (within AVERAGE_EPSILON of the lowest among
+    routes tied on No Travel, Severe and High miles) replaced by that lowest average."""
+    keys = {s.route_id: ranking_key(s) for s in summaries}
+    for route_id, key in keys.items():
+        lowest = min(k[3] for k in keys.values() if k[:3] == key[:3])
+        if key[3] - lowest <= AVERAGE_EPSILON + 1e-9:
+            keys[route_id] = key[:3] + (lowest,) + key[4:]
+    return keys
+
+
 @dataclass(frozen=True)
 class Recommendation:
     best_route_id: str
     ranking: list[str]  # route ids, best first
     reasons: dict[str, str]  # other route id -> why the best route beat it
     warning: str | None  # set when even the best route crosses Severe or No Travel weather
+    fastest_route_id: str
+    extra_driving_s: int  # how much longer the best route drives than the fastest (0 if it is the fastest)
 
 
 def _format(value: float, unit: str) -> str:
@@ -112,17 +131,25 @@ def _format(value: float, unit: str) -> str:
     return f"{value:g}"
 
 
-def explain(best: RouteRiskSummary, other: RouteRiskSummary) -> str:
-    """Name the first criterion on which `best` beats `other`."""
-    for label, getter, unit in CRITERIA:
-        a, b = getter(best), getter(other)
-        if a != b:
+def explain(best: RouteRiskSummary, other: RouteRiskSummary, keys: dict[str, tuple] | None = None) -> str:
+    """Name the first criterion on which `best` beats `other`, and the driving time it costs, if any."""
+    keys = keys or {s.route_id: ranking_key(s) for s in (best, other)}
+    reason = "same risk and travel time"
+    for index, (label, getter, unit) in enumerate(CRITERIA):
+        if keys[best.route_id][index] != keys[other.route_id][index]:
+            a, b = getter(best), getter(other)
             verb = {"mi": "fewer", "": "lower", "s": "shorter"}[unit]
             reason = f"{verb} {label} ({_format(a, unit)} vs {_format(b, unit)})"
             if label == "travel time":
-                reason = "Same Severe/High miles and average risk; " + reason
-            return reason
-    return "same risk and travel time"
+                average = ranking_key(best)[3], ranking_key(other)[3]
+                same = "average risk" if average[0] == average[1] else \
+                    f"similar average risk ({_format(average[0], '')} vs {_format(average[1], '')})"
+                reason = f"Same Severe/High miles and {same}; " + reason
+            break
+    extra_s = round(best.duration_s) - round(other.duration_s)
+    if extra_s >= 60:
+        reason += f"; +{_format(extra_s, 's')} driving"
+    return reason
 
 
 NO_TRAVEL_WARNING = "Every option crosses No Travel weather. Do not depart at this time."
@@ -141,12 +168,16 @@ def departure_warning(best: RouteRiskSummary) -> str | None:
 def recommend(summaries: list[RouteRiskSummary]) -> Recommendation:
     if not summaries:
         raise ValueError("recommend() needs at least one route")
+    keys = ranking_keys(summaries)
     # sorted() is stable, so full ties keep the routing API's own order.
-    ordered = sorted(summaries, key=ranking_key)
+    ordered = sorted(summaries, key=lambda s: keys[s.route_id])
     best = ordered[0]
+    fastest = min(summaries, key=lambda s: round(s.duration_s))
     return Recommendation(
         best_route_id=best.route_id,
         ranking=[s.route_id for s in ordered],
-        reasons={s.route_id: explain(best, s) for s in ordered[1:]},
+        reasons={s.route_id: explain(best, s, keys) for s in ordered[1:]},
         warning=departure_warning(best),
+        fastest_route_id=fastest.route_id,
+        extra_driving_s=max(0, round(best.duration_s) - round(fastest.duration_s)),
     )

@@ -188,6 +188,8 @@ def plan_trip(request: TripRequest) -> dict:
             "route_id": recommendation.best_route_id,
             "ranking": recommendation.ranking,
             "reasons": recommendation.reasons,
+            "fastest_route_id": recommendation.fastest_route_id,
+            "extra_driving_s": recommendation.extra_driving_s,
         },
         "warning": recommendation.warning,
         "suggested_departure": suggestion,

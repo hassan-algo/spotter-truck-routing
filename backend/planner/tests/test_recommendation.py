@@ -52,6 +52,28 @@ class RankingTests(SimpleTestCase):
         self.assertEqual(rec.best_route_id, "B")
         self.assertIn("lower average risk", rec.reasons["A"])
 
+    def test_similar_average_risk_goes_to_shortest_travel_time(self):
+        # Cheyenne -> Salt Lake City on 9 Dec: B's extra calm miles dilute its average (0.11 vs 0.16),
+        # but it drives 3h 36m longer. Averages within 0.1 count as equal, so time decides.
+        a = route("A", duration_h=7.3, moderate=16, low=84)   # average 0.16
+        b = route("B", duration_h=10.9, moderate=11, low=89)  # average 0.11
+        rec = recommend([b, a])
+        self.assertEqual(rec.ranking, ["A", "B"])
+        self.assertEqual(rec.reasons["B"], "Same Severe/High miles and similar average risk (0.16 vs 0.11); "
+                                           "shorter travel time (7h 18m vs 10h 54m)")
+        self.assertEqual((rec.fastest_route_id, rec.extra_driving_s), ("A", 0))
+
+    def test_a_clearly_lower_average_still_beats_a_faster_route(self):
+        rec = recommend([route("A", duration_h=8, moderate=30, low=70), route("B", duration_h=9, moderate=15, low=85)])
+        self.assertEqual(rec.best_route_id, "B")  # 0.15 vs 0.30: more than 0.1 apart
+        self.assertEqual(rec.reasons["A"], "lower average risk (0.15 vs 0.3); +1h 00m driving")
+
+    def test_the_time_cost_of_a_slower_recommendation_is_shown(self):
+        rec = recommend([route("A", duration_h=7.3, high=40), route("B", duration_h=10.9, moderate=40)])
+        self.assertEqual(rec.best_route_id, "B")
+        self.assertEqual(rec.reasons["A"], "fewer High miles (0 mi vs 40 mi); +3h 36m driving")
+        self.assertEqual((rec.fastest_route_id, rec.extra_driving_s), ("A", 3 * HOUR + 36 * 60))
+
     def test_full_risk_tie_goes_to_shortest_travel_time(self):
         rec = recommend([route("A", duration_h=10), route("B", duration_h=9), route("C", duration_h=11)])
         self.assertEqual(rec.ranking, ["B", "A", "C"])

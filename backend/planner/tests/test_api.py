@@ -12,7 +12,7 @@ from planner.domain.geo import METERS_PER_MILE
 from planner.domain.heatmap import corridor_grid, MAX_CELLS
 from planner.domain.risk import Weather
 from planner.services.http import Deadline, DeadlineExceededError, RateLimitedError
-from planner.services.routing import VARIANT_BUDGET_S, Route, find_routes, is_distinct
+from planner.services.routing import VARIANT_BUDGET_S, Route, find_routes, is_distinct, trim_retrace
 from planner.services.weather import (
     CELL_DEG, MAX_LOCATIONS, RATE_LIMITED, ForecastGrid, get_forecasts, grid_size, snap,
 )
@@ -251,7 +251,7 @@ def fake_osrm(waypoints, alternatives, deadline):
     if waypoints[1][0] > 40.0:
         return [straight_route(40.5)]
     slow = straight_route(39.5)
-    return [Route(slow.coords, slow.segment_distances_m, [1200.0] * 10, "osrm")]  # twice as slow
+    return [Route(slow.coords, slow.segment_distances_m, [1800.0] * 10, "osrm")]  # three times as slow
 
 
 @mock.patch("planner.services.routing._to_route", side_effect=lambda raw, source: replace(raw, source=source))
@@ -261,7 +261,8 @@ class RoutingFallbackTests(SimpleTestCase):
 
     def test_variants_that_repeat_a_road_or_detour_too_far_are_rejected(self, *_):
         routes = find_routes(self.origin, self.destination, Deadline(40))
-        # Only one north variant is kept (the others repeat it); every south variant is too slow.
+        # Only one north variant is kept (the others repeat it); every south variant is too slow,
+        # even with the relaxed limits (at most 2.2x the fastest time).
         self.assertEqual([r.source for r in routes], ["osrm", "via-variant"])
         self.assertEqual(routes[1].coords[0][0], 40.5)
 
@@ -271,6 +272,105 @@ class RoutingFallbackTests(SimpleTestCase):
         routes = find_routes(self.origin, self.destination, deadline)
         self.assertEqual(len(routes), 1)
         self.assertEqual(fetch_osrm.call_count, 1)
+
+
+def polyline_route(points, duration_s, source="osrm", via_index=None) -> Route:
+    """A route through `points`, its time spread over the segments by length."""
+    from planner.domain.geo import haversine_mi
+    distances = [haversine_mi(a, b) * METERS_PER_MILE for a, b in zip(points, points[1:])]
+    total = sum(distances)
+    return Route(list(points), distances, [duration_s * d / total for d in distances], source, via_index)
+
+
+def line(a, b, steps):
+    return [(a[0] + (b[0] - a[0]) * k / steps, a[1] + (b[1] - a[1]) * k / steps) for k in range(steps + 1)]
+
+
+def through(origin, via, destination, steps=20):
+    """A road from the origin to the via point and on to the destination (straight legs)."""
+    return line(origin, via, steps) + line(via, destination, steps)[1:]
+
+
+class ThreeRoutesTests(SimpleTestCase):
+    """OSRM finds a single route; the via-point variants must still give three."""
+
+    def find(self, origin, destination, variant):
+        def fetch(waypoints, alternatives, deadline):
+            if len(waypoints) == 2:
+                return [polyline_route(line(origin, destination, 40), 3600.0)]
+            return [variant(waypoints[1])]
+
+        with mock.patch("planner.services.routing._fetch_osrm", side_effect=fetch), \
+                mock.patch("planner.services.routing._to_route",
+                           side_effect=lambda raw, source: replace(raw, source=source)):
+            return find_routes(origin, destination, Deadline(40))
+
+    def test_a_short_trip_gets_three_routes(self):
+        # A 20-mile trip. Parallel roads exist only within 8 miles of it; anything farther is a 3x detour.
+        # (The old fixed 15-mile sideways offset only ever reached the detours.)
+        origin, destination = (40.0, -100.0), (40.0, -99.62)
+
+        def variant(via):
+            off_mi = abs(via[0] - 40.0) * 69
+            return polyline_route(through(origin, via, destination), 3600.0 * (1.2 if off_mi <= 8 else 3.0))
+
+        routes = self.find(origin, destination, variant)
+        self.assertEqual([r.source for r in routes], ["osrm", "via-variant", "via-variant"])
+        self.assertTrue(all(abs(r.coords[20][0] - 40.0) * 69 <= 8.1 for r in routes))
+
+    def test_a_single_corridor_trip_gets_three_routes_with_relaxed_limits(self):
+        # One fast highway; every other road takes 1.7x as long, over the strict 1.5x limit.
+        origin, destination = (40.0, -100.0), (40.0, -98.12)
+
+        def variant(via):
+            return polyline_route(through(origin, via, destination), 3600.0 * 1.7)
+
+        routes = self.find(origin, destination, variant)
+        self.assertEqual(len(routes), 3)
+        self.assertTrue(all(r.duration_s <= 3600.0 * 1.8 for r in routes))
+
+
+class SpurTests(SimpleTestCase):
+    """A via point on a side road: the route leaves the highway, touches it and comes back."""
+
+    origin, destination = (40.0, -100.0), (40.0, -98.12)
+    highway = line(origin, destination, 40)
+    # Out 5 miles north from the middle of the highway to the via point, then back the same way.
+    spur = line(highway[20], (40.0725, highway[20][1]), 10)
+    with_spur = highway[:20] + spur + spur[-2::-1] + highway[21:]
+
+    def test_the_spur_is_cut_out(self):
+        route = polyline_route(self.with_spur, 6000.0, "via-variant", via_index=30)
+        trimmed = trim_retrace(route)
+        self.assertEqual(trimmed.coords, self.highway)
+        self.assertAlmostEqual((route.distance_m - trimmed.distance_m) / METERS_PER_MILE, 10.0, places=1)
+        self.assertLess(trimmed.duration_s, route.duration_s)
+
+    def test_a_route_without_a_spur_is_unchanged(self):
+        route = polyline_route(through(self.origin, (40.3, -99.06), self.destination), 6000.0, "via-variant", 20)
+        self.assertIs(trim_retrace(route), route)
+
+    @mock.patch("planner.services.routing._to_route", side_effect=lambda raw, source: replace(raw, source=source))
+    def test_variants_are_kept_without_their_spur_or_rejected(self, _):
+        # Every via point gives a real road 20 miles north (with a 5-mile spur at the via point),
+        # or the highway itself with a spur, which is no new route once the spur is cut out.
+        north = through(self.origin, (40.3, -99.06), self.destination)
+        tip = (40.3725, -99.06)
+        spur = line(north[20], tip, 10)
+        north_with_spur = north[:20] + spur + spur[-2::-1] + north[21:]
+
+        def fetch(waypoints, alternatives, deadline):
+            if len(waypoints) == 2:
+                return [polyline_route(self.highway, 6000.0)]
+            if waypoints[1][0] > 40.0:
+                return [polyline_route(north_with_spur, 7000.0, via_index=30)]
+            return [polyline_route(self.with_spur, 6600.0, via_index=30)]
+
+        with mock.patch("planner.services.routing._fetch_osrm", side_effect=fetch):
+            routes = find_routes(self.origin, self.destination, Deadline(40))
+        self.assertEqual([r.source for r in routes], ["osrm", "via-variant"])
+        self.assertEqual(routes[1].coords, north)  # the north road, without the spur
+        self.assertNotIn(tip, routes[1].coords)
 
 
 class RouteDistinctnessTests(SimpleTestCase):

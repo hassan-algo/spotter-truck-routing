@@ -94,7 +94,9 @@ The response holds:
 
 1. `serializers.py` validates the input (departure within the forecast range, load 0–80,000 lb, interval 10/25/50).
 2. `services/routing.py` asks OSRM for alternatives. When it returns fewer than 3, it routes through points pushed sideways
-   off the middle of the trip and keeps a variant only if it is at most 1.5× the fastest time and shares at most 80% of its length with routes already kept.
+   off the trip (both sides, at 1/3, 1/2 and 2/3 of the way, 12%, 25% and 40% of the trip's length out, 3–150 mi), cuts out any spur
+   (road driven out and back to touch the via point), and keeps a variant only if it is at most 1.5× the fastest time and shares at most 80% of
+   its length with routes already kept. Only if fewer than 3 pass are the limits relaxed, to 1.8× / 85%, then 2.2× / 90%.
 3. `domain/checkpoints.py` caps each road segment at 65 mph (a truck, not the car profile) and places checkpoints at mile 0,
    every N miles and at the destination. Each ETA is the departure plus the driving time to it plus the hours-of-service stops
    before it (`with_rest_stops()`: a 30-minute break after 8 hours of driving, a 10-hour rest after 11).
@@ -152,7 +154,9 @@ variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a
 - **Ranking.** Exactly the brief's order: fewest Severe miles, fewest High miles, lowest average risk, shortest travel time. One precondition
   is added in front: a route with any No Travel miles ranks behind every route without them (fewest No Travel miles first).
   Among routes with no No Travel miles this is the brief's order unchanged. Miles are compared at 0.1 mi and averages at 0.01, so rounding noise never decides.
-  When travel time decides, the reason says so: "Same Severe/High miles and average risk; shorter travel time (…)".
+  Averages within 0.1 of each other (on the 0–4 scale) count as equal, so a much slower route cannot win on a sliver of average risk
+  that its extra calm miles dilute; travel time then decides, and the reason says so: "Same Severe/High miles and similar average risk (…); shorter travel time (…)".
+  When the recommended route is slower than another, its reason and card show the cost, e.g. "+3h 36m driving".
 - **No safe route.** If even the best route has No Travel miles, the app says "Every option crosses No Travel weather. Do not depart at this time." in a red banner
   and labels that route "Least risky" instead of "Recommended". If it has Severe miles (but no No Travel), a softer warning is shown.
 - **Suggested departure.** With a warning, the planner re-scores the same routes for departures 1, 2 … 48 h later, using forecasts it already
@@ -162,7 +166,7 @@ variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a
   The 14-hour on-duty window, the 70-hour / 8-day cycle, loading time and the sleeper-berth split are not modelled. The route card shows
   the driving time, and the arrival includes the stops ("incl. N × 10 h rest").
 - **The third route.** OSRM often returns only 2 alternatives on long trips (Chicago → Denver is one). The third option is then built
-  by routing through a point to the side of the main route, and the response says so in `notes`. If the road network has no reasonable third option, fewer routes are shown, with a note.
+  by routing through points to the side of the main route (see Request flow), and the response says so in `notes`. If the road network has no reasonable third option even with the relaxed limits, fewer routes are shown, with a note.
 - **Truck speed.** The public routing servers use a car profile, so every segment is capped at 65 mph for the ETA.
 - **Times.** The departure is sent with the browser's UTC offset; ETAs are shown in the viewer's time zone. Each checkpoint uses the forecast hour nearest its ETA.
 - **Departure window.** From 1 hour ago to 7 days ahead, so the forecast covers the trip and the 48-hour heatmap.

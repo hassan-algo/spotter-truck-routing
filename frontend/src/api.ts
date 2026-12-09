@@ -70,6 +70,8 @@ export interface Plan {
     route_id: string;
     ranking: string[];
     reasons: Record<string, string>;
+    fastest_route_id: string;
+    extra_driving_s: number; // how much longer the recommended route drives than the fastest (0 if it is the fastest)
   };
   warning: string | null; // set when even the best route crosses Severe or No Travel weather
   suggested_departure: SuggestedDeparture | null; // only set together with `warning`

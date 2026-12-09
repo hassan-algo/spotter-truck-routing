@@ -49,7 +49,7 @@ function RouteCard({ route, plan, selected, onSelect }: {
   selected: boolean;
   onSelect: (routeId: string) => void;
 }) {
-  const { route_id: bestId, reasons } = plan.recommendation;
+  const { route_id: bestId, reasons, fastest_route_id: fastestId, extra_driving_s: extraS } = plan.recommendation;
   const isBest = route.id === bestId;
   const miles = route.summary.miles_by_level;
 
@@ -64,7 +64,10 @@ function RouteCard({ route, plan, selected, onSelect }: {
         </span>
         <span className="route-stats">
           <span><strong>{formatMiles(route.distance_mi)}</strong>distance</span>
-          <span><strong>{formatDuration(route.duration_s)}</strong>driving</span>
+          <span>
+            <strong>{formatDuration(route.duration_s)}</strong>
+            {isBest && extraS > 0 ? `driving, +${formatDuration(extraS)} vs Route ${fastestId}` : "driving"}
+          </span>
           <span>
             <strong>{formatTime(route.arrival)}</strong>
             {route.rest_stops > 0 ? `arrival, incl. ${route.rest_stops} × 10 h rest` : "arrival"}
@@ -107,7 +110,7 @@ function RouteCards({ plan, selectedId, loading, onSelect, onUseDeparture }: Pro
       )}
       <h2>Route options</h2>
       <p className="hint">
-        Ranked by fewest No Travel, Severe and High miles, then lowest average risk, then shortest time.
+        Ranked by fewest No Travel, Severe and High miles, then lowest average risk (within 0.1 counts as equal), then shortest time.
       </p>
       <ol className="route-list">
         {ordered.map((route) => (
