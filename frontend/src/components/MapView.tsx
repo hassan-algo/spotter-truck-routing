@@ -7,6 +7,7 @@ import {
   EMPTY, type HeatGrid, arcCoordinates, checkpointsGeoJson, endpointsGeoJson, heatCellAt, heatGrid, heatPixels, nearestLine,
   placesGeoJson, routeLabelsGeoJson, routesGeoJson, routeTracks, STOP_LABELS, stopsGeoJson, trucksGeoJson,
 } from "../map/geojson";
+import { shouldFitPlan } from "../map/camera";
 import { RISK_COLORS, RISK_LABELS } from "../risk";
 
 const BASEMAP = "https://tiles.openfreemap.org/styles/positron";
@@ -343,6 +344,7 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
   const tripId = useRef<number | null>(null); // the pending trip the map has started on
   const awaitingTrip = useRef(false); // its plan has not arrived yet, so it still gets fitted
   const userMoved = useRef(false); // the user moved the map since it started: stop moving it for them
+  const framedUnseen = useRef(false); // a plan that landed before the map saw its trip was framed
   const flight = useRef<{ after: (() => void) | null } | null>(null); // the fly-in, while it runs
   const faded = useRef(false); // the routes and heatmap are faded out
   const pulses = useRef<maplibregl.Marker[]>([]);
@@ -504,11 +506,13 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
       faded.current = false;
       setRoutesOpacity(map, 1, FADE_IN_MS);
     };
-    // A re-plan of the same trip leaves the camera alone.
-    if (!awaitingTrip.current) {
+    // A re-plan of the same trip leaves the camera alone. A plan that landed before the map had loaded
+    // (so it never saw the trip or flew there) is still framed, once.
+    if (!shouldFitPlan(awaitingTrip.current, tripId.current !== null, framedUnseen.current)) {
       reveal();
       return;
     }
+    if (!awaitingTrip.current) framedUnseen.current = true;
     awaitingTrip.current = false;
     // A new trip's routes: once the fly-in has landed, fade them in and settle on them, unless the
     // fly-in already shows them about right or the user has taken the map.
