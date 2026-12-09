@@ -20,12 +20,17 @@ export function formatMiles(miles: number): string {
   return `${Math.round(miles).toLocaleString()} mi`;
 }
 
-/** The value a <input type="datetime-local"> wants, for the next full hour. */
+/** The value a <input type="datetime-local"> wants ("2026-12-10T08:00"), in the browser's zone. */
+export function toLocalInput(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** The datetime-local value for the next full hour. */
 export function nextHourLocalInput(): string {
   const d = new Date();
   d.setHours(d.getHours() + 1, 0, 0, 0);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return toLocalInput(d);
 }
 
 /** A datetime-local value ("2026-12-10T08:00") as ISO 8601 with the browser's offset. */

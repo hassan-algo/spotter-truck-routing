@@ -53,6 +53,12 @@ export interface Heatmap {
   cells: HeatmapCell[];
 }
 
+export interface SuggestedDeparture {
+  time: string | null; // the earliest later departure with a safe route; null when none was found
+  route_id: string | null;
+  reason: string;
+}
+
 export interface Plan {
   origin: Place;
   destination: Place;
@@ -66,6 +72,7 @@ export interface Plan {
     reasons: Record<string, string>;
   };
   warning: string | null; // set when even the best route crosses Severe or No Travel weather
+  suggested_departure: SuggestedDeparture | null; // only set together with `warning`
   heatmap: Heatmap;
   notes: string[];
 }

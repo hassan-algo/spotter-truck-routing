@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { planTrip, type Plan, type PlanRequest } from "./api";
+import { nextHourLocalInput, toLocalInput } from "./format";
 import HeatmapSlider from "./components/HeatmapSlider";
 import MapView from "./components/MapView";
 import RiskLegend from "./components/RiskLegend";
@@ -12,9 +13,12 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState("");
   const [hour, setHour] = useState(0);
+  const [departure, setDeparture] = useState(nextHourLocalInput);
+  const lastRequest = useRef<PlanRequest | null>(null);
   const mapArea = useRef<HTMLElement>(null);
 
   const submit = useCallback(async (request: PlanRequest) => {
+    lastRequest.current = request;
     setLoading(true);
     setError(null);
     try {
@@ -33,6 +37,12 @@ export default function App() {
     }
   }, []);
 
+  // "Use this time" on a suggested departure: the same trip again, leaving later.
+  const applyDeparture = useCallback((iso: string) => {
+    setDeparture(toLocalInput(new Date(iso)));
+    if (lastRequest.current) submit({ ...lastRequest.current, departure: iso });
+  }, [submit]);
+
   return (
     <div className="app">
       <section className="controls">
@@ -43,7 +53,7 @@ export default function App() {
             <p>Three routes, checked against the forecast at the truck's arrival time.</p>
           </div>
         </header>
-        <TripForm loading={loading} onSubmit={submit} />
+        <TripForm loading={loading} departure={departure} onDepartureChange={setDeparture} onSubmit={submit} />
         {error && <div className="error" role="alert">{error}</div>}
       </section>
 
@@ -64,7 +74,8 @@ export default function App() {
 
       <section className="results-area">
         {plan ? (
-          <RouteCards plan={plan} selectedId={selectedId} onSelect={setSelectedId} />
+          <RouteCards plan={plan} selectedId={selectedId} loading={loading}
+                      onSelect={setSelectedId} onUseDeparture={applyDeparture} />
         ) : (
           <div className="empty">
             <h2>How it works</h2>

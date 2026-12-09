@@ -7,7 +7,40 @@ import RiskBar from "./RiskBar";
 interface Props {
   plan: Plan;
   selectedId: string;
+  loading: boolean;
   onSelect: (routeId: string) => void;
+  onUseDeparture: (iso: string) => void;
+}
+
+/** The no-safe-route warning, with the earliest safe later departure (or why there is none). */
+function WarningBanner({ plan, noTravel, loading, onUseDeparture }: {
+  plan: Plan;
+  noTravel: boolean;
+  loading: boolean;
+  onUseDeparture: (iso: string) => void;
+}) {
+  const suggestion = plan.suggested_departure;
+  const time = suggestion?.time;
+  return (
+    <div className={`warning-banner${noTravel ? " no-travel" : ""}`} role="alert">
+      <p>{plan.warning}</p>
+      {suggestion && (
+        <div className="suggestion">
+          {time ? (
+            <>
+              <span>
+                No safe route at {formatTime(plan.departure)}. Leave
+                at <strong>{formatTime(time)}</strong> instead: Route {suggestion.route_id}.
+              </span>
+              <button type="button" disabled={loading} onClick={() => onUseDeparture(time)}>Use this time</button>
+            </>
+          ) : (
+            <span>{suggestion.reason}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function RouteCard({ route, plan, selected, onSelect }: {
@@ -61,7 +94,7 @@ function RouteCard({ route, plan, selected, onSelect }: {
   );
 }
 
-function RouteCards({ plan, selectedId, onSelect }: Props) {
+function RouteCards({ plan, selectedId, loading, onSelect, onUseDeparture }: Props) {
   // Show the routes in recommendation order, best first.
   const byId = new Map(plan.routes.map((r) => [r.id, r]));
   const ordered = plan.recommendation.ranking.map((id) => byId.get(id)!);
@@ -70,7 +103,7 @@ function RouteCards({ plan, selectedId, onSelect }: Props) {
   return (
     <section className="results" aria-label="Route options">
       {plan.warning && (
-        <div className={`warning-banner${bestCrossesNoTravel ? " no-travel" : ""}`} role="alert">{plan.warning}</div>
+        <WarningBanner plan={plan} noTravel={bestCrossesNoTravel} loading={loading} onUseDeparture={onUseDeparture} />
       )}
       <h2>Route options</h2>
       <p className="hint">

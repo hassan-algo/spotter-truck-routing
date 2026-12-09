@@ -139,6 +139,17 @@ button.primary:disabled { opacity: 0.65; cursor: default; }
   background: #fffaeb; color: #93370d; border: 1px solid #fedf89;
 }
 .warning-banner.no-travel { background: var(--danger); color: #fff; border-color: var(--danger); }
+.warning-banner .suggestion {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, currentColor 30%, transparent); font-weight: 400;
+}
+.warning-banner .suggestion strong { font-weight: 650; }
+.warning-banner .suggestion button {
+  flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 6px; cursor: pointer;
+  background: #fff; color: var(--ink); font-size: 13px; font-weight: 600; box-shadow: 0 1px 2px rgb(16 24 40 / 15%);
+}
+.warning-banner .suggestion button:hover:not(:disabled) { background: var(--panel); }
+.warning-banner .suggestion button:disabled { opacity: 0.65; cursor: default; }
 .heat-tooltip .maplibregl-popup-content { padding: 8px 10px; pointer-events: none; }
 .heat-tooltip .popup dl { margin: 0; }
 .note { margin-top: 12px; font-size: 12.5px; color: var(--ink-soft); padding-left: 10px; border-left: 3px solid var(--line); }

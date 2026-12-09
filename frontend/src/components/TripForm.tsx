@@ -1,6 +1,6 @@
 import { memo, useState } from "react";
 import type { PlanRequest } from "../api";
-import { localInputToIso, nextHourLocalInput } from "../format";
+import { localInputToIso } from "../format";
 import PlaceInput, { type PlaceValue } from "./PlaceInput";
 
 const INTERVALS = [10, 25, 50] as const;
@@ -8,10 +8,13 @@ const MAX_LOAD_LB = 80_000;
 
 interface Props {
   loading: boolean;
+  // The departure lives in App, so a suggested departure can be applied from the results.
+  departure: string; // datetime-local value
+  onDepartureChange: (value: string) => void;
   onSubmit: (request: PlanRequest) => void;
 }
 
-function TripForm({ loading, onSubmit }: Props) {
+function TripForm({ loading, departure, onDepartureChange, onSubmit }: Props) {
   const [origin, setOrigin] = useState<PlaceValue>({
     text: "Chicago, Illinois, US",
     place: { label: "Chicago, Illinois, US", lat: 41.8755, lon: -87.6244 },
@@ -20,7 +23,6 @@ function TripForm({ loading, onSubmit }: Props) {
     text: "Denver, Colorado, US",
     place: { label: "Denver, Colorado, US", lat: 39.7392, lon: -104.9849 },
   });
-  const [departure, setDeparture] = useState(nextHourLocalInput);
   const [load, setLoad] = useState("44000");
   const [intervalMi, setIntervalMi] = useState<(typeof INTERVALS)[number]>(25);
 
@@ -44,7 +46,7 @@ function TripForm({ loading, onSubmit }: Props) {
         <div className="field">
           <label htmlFor="departure">Departure</label>
           <input id="departure" type="datetime-local" required value={departure}
-                 onChange={(e) => setDeparture(e.target.value)} />
+                 onChange={(e) => onDepartureChange(e.target.value)} />
         </div>
         <div className="field">
           <label htmlFor="load">Load (lb)</label>

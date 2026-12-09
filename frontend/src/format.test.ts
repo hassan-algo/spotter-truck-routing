@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { localInputToIso } from "./format";
+import { localInputToIso, toLocalInput } from "./format";
 
 // Changing TZ at run time changes the zone Node's Date uses.
 describe("localInputToIso", () => {
@@ -22,5 +22,17 @@ describe("localInputToIso", () => {
   it("uses the offset of the chosen date, not of today (summer time)", () => {
     vi.stubEnv("TZ", "America/Chicago");
     expect(localInputToIso("2026-07-01T08:00")).toBe("2026-07-01T08:00:00-05:00");
+  });
+});
+
+describe("toLocalInput", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("shows a suggested departure from another offset in the browser's zone", () => {
+    vi.stubEnv("TZ", "Asia/Karachi"); // +05:00
+    // The API answers in the offset the request was sent with.
+    const value = toLocalInput(new Date("2026-12-10T15:00:00-06:00"));
+    expect(value).toBe("2026-12-11T02:00");
+    expect(localInputToIso(value)).toBe("2026-12-11T02:00:00+05:00"); // back to the same moment
   });
 });
