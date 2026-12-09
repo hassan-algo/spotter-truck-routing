@@ -26,12 +26,16 @@ function RouteCard({ route, plan, selected, onSelect }: {
               aria-pressed={selected} onClick={() => onSelect(route.id)}>
         <span className="route-card-head">
           <span className="route-name">Route {route.id}</span>
-          {isBest && <span className="badge">Recommended</span>}
+          {/* When every option crosses Severe or No Travel weather, the best one is only the least bad. */}
+          {isBest && <span className={`badge${plan.warning ? " warn" : ""}`}>{plan.warning ? "Least risky" : "Recommended"}</span>}
         </span>
         <span className="route-stats">
           <span><strong>{formatMiles(route.distance_mi)}</strong>distance</span>
           <span><strong>{formatDuration(route.duration_s)}</strong>driving</span>
-          <span><strong>{formatTime(route.arrival)}</strong>arrival</span>
+          <span>
+            <strong>{formatTime(route.arrival)}</strong>
+            {route.rest_stops > 0 ? `arrival, incl. ${route.rest_stops} × 10 h rest` : "arrival"}
+          </span>
         </span>
         <RiskBar milesByLevel={miles} />
         <span className="risk-breakdown">
@@ -61,9 +65,13 @@ function RouteCards({ plan, selectedId, onSelect }: Props) {
   // Show the routes in recommendation order, best first.
   const byId = new Map(plan.routes.map((r) => [r.id, r]));
   const ordered = plan.recommendation.ranking.map((id) => byId.get(id)!);
+  const bestCrossesNoTravel = byId.get(plan.recommendation.route_id)!.summary.miles_by_level[4] > 0;
 
   return (
     <section className="results" aria-label="Route options">
+      {plan.warning && (
+        <div className={`warning-banner${bestCrossesNoTravel ? " no-travel" : ""}`} role="alert">{plan.warning}</div>
+      )}
       <h2>Route options</h2>
       <p className="hint">
         Ranked by fewest No Travel, Severe and High miles, then lowest average risk, then shortest time.

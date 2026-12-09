@@ -133,6 +133,14 @@ button.primary:disabled { opacity: 0.65; cursor: default; }
 .risk-breakdown i, .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: 0; }
 .route-reason { font-size: 12.5px; color: var(--ink-soft); border-top: 1px solid var(--line); padding-top: 8px; display: grid !important; gap: 2px; }
 .route-card.best .route-reason { color: var(--brand-dark); }
+.badge.warn { background: var(--danger); }
+.warning-banner {
+  margin-top: 14px; padding: 10px 12px; border-radius: 8px; font-size: 14px; font-weight: 600;
+  background: #fffaeb; color: #93370d; border: 1px solid #fedf89;
+}
+.warning-banner.no-travel { background: var(--danger); color: #fff; border-color: var(--danger); }
+.heat-tooltip .maplibregl-popup-content { padding: 8px 10px; pointer-events: none; }
+.heat-tooltip .popup dl { margin: 0; }
 .note { margin-top: 12px; font-size: 12.5px; color: var(--ink-soft); padding-left: 10px; border-left: 3px solid var(--line); }
 .empty ol { margin: 8px 0 0; padding-left: 20px; color: var(--ink-soft); font-size: 14px; display: grid; gap: 6px; }
 

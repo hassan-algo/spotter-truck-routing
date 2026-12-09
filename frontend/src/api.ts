@@ -25,7 +25,8 @@ export interface Route {
   id: string;
   source: "osrm" | "via-variant";
   distance_mi: number;
-  duration_s: number;
+  duration_s: number; // driving time
+  rest_stops: number; // 10 h rests (hours of service) included in the arrival time
   arrival: string;
   geometry: [number, number][]; // [lon, lat]
   checkpoints: Checkpoint[];
@@ -64,6 +65,7 @@ export interface Plan {
     ranking: string[];
     reasons: Record<string, string>;
   };
+  warning: string | null; // set when even the best route crosses Severe or No Travel weather
   heatmap: Heatmap;
   notes: string[];
 }
@@ -89,6 +91,19 @@ function errorMessage(body: unknown, status: number): string {
   return `The server answered with an error (${status}).`;
 }
 
+// Advice for the statuses that mean "a free provider failed, is busy or is slow". Our API
+// sends its own readable message; the advice covers answers without one (e.g. the
+// hosting platform's own timeout page instead of our JSON).
+const BUSY_ADVICE: Record<number, string> = {
+  502: "A routing, place or weather service did not answer properly. Try again in a moment.",
+  503: "The free weather service is rate-limited. Wait a minute, or use a 25 or 50 mile interval.",
+  504: "Planning took too long. Try again in a minute (forecasts already read are cached), or use a 25 or 50 mile interval.",
+};
+
+function hasError(body: unknown): body is { error: string } {
+  return !!body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string";
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
@@ -98,7 +113,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error("Could not reach the server. Check your connection and try again.");
   }
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(errorMessage(body, response.status));
+  if (!response.ok) {
+    const advice = BUSY_ADVICE[response.status];
+    if (advice) throw new Error(hasError(body) ? body.error : advice);
+    throw new Error(errorMessage(body, response.status));
+  }
   return body as T;
 }
 
