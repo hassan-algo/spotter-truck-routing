@@ -52,7 +52,14 @@ const FADED: [layer: string, property: string][] = [
 // Slow at both ends, so the camera eases away and settles rather than starting or stopping abruptly.
 const easeInOutCubic = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 
+// With "Reduce motion" on, the camera cuts instead of flying and the arc fades in instead of drawing.
+// Fades are not motion, so the routes, heatmap and preview still fade in and out either way.
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** A short dissolve of the map, so a camera cut still reads as a change of view. */
+function dissolve(map: maplibregl.Map) {
+  map.getContainer().animate([{ opacity: 0.3 }, { opacity: 1 }], { duration: FADE_IN_MS, easing: "ease-out" });
+}
 
 /** A trip being planned: its ends, as soon as they are known (null until then). */
 export interface PendingTrip {
@@ -394,7 +401,7 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     const reveal = () => {
       if (!faded.current) return;
       faded.current = false;
-      setRoutesOpacity(map, 1, reducedMotion() ? 0 : FADE_IN_MS);
+      setRoutesOpacity(map, 1, FADE_IN_MS);
     };
     // A re-plan of the same trip leaves the camera alone.
     if (!awaitingTrip.current) {
@@ -439,13 +446,13 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
         cancelAnimationFrame(drawing.current);
         pulses.current.forEach((marker) => marker.remove());
         pulses.current = [];
-        map.setPaintProperty("preview", "line-opacity-transition", { duration: reducedMotion() ? 0 : FADE_IN_MS, delay: 0 });
+        map.setPaintProperty("preview", "line-opacity-transition", { duration: FADE_IN_MS, delay: 0 });
         map.setPaintProperty("preview", "line-opacity", 0);
         const current = planRef.current;
         (map.getSource("endpoints") as GeoJSONSource).setData(current ? endpointsGeoJson(current) : EMPTY);
         if (faded.current) {
           faded.current = false;
-          setRoutesOpacity(map, 1, reducedMotion() ? 0 : FADE_IN_MS);
+          setRoutesOpacity(map, 1, FADE_IN_MS);
         }
       });
       return;
@@ -455,7 +462,7 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
       awaitingTrip.current = true;
       userMoved.current = false;
       faded.current = true; // the last trip's routes make way for the new one
-      setRoutesOpacity(map, 0, reducedMotion() ? 0 : FADE_OUT_MS);
+      setRoutesOpacity(map, 0, FADE_OUT_MS);
       heatTooltip.current?.popup.remove();
       clearPreview();
     }
@@ -473,7 +480,15 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
       geometry: { type: "LineString", coordinates: arc.slice(0, Math.max(count, 2)) },
     });
     if (reducedMotion()) {
+      map.setPaintProperty("preview", "line-opacity", 0);
       drawn(arc.length);
+      // Two frames on, so the map has drawn it at 0 and the transition has somewhere to start from.
+      drawing.current = requestAnimationFrame(() => {
+        drawing.current = requestAnimationFrame(() => {
+          map.setPaintProperty("preview", "line-opacity-transition", { duration: FADE_IN_MS, delay: 0 });
+          map.setPaintProperty("preview", "line-opacity", PREVIEW_OPACITY);
+        });
+      });
     } else {
       const started = performance.now();
       const frame = (now: number) => {
@@ -491,6 +506,7 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     if (!camera) return;
     if (reducedMotion()) {
       map.jumpTo(camera);
+      dissolve(map);
     } else {
       // A slight pull-out at the top of the arc, then in to the trip.
       const peak = Math.max(Math.min(map.getZoom(), camera.zoom ?? map.getZoom()) - FLY_ARC_ZOOM, 1);
