@@ -49,10 +49,10 @@ class Deadline:
         return self.end - time.monotonic()
 
 
-def _build_session() -> requests.Session:
+def _build_session(retries: int = 1) -> requests.Session:
     session = requests.Session()
     # 429 is not retried: retrying a rate limit only makes it worse. It becomes RateLimitedError instead.
-    retry = Retry(total=1, backoff_factor=0.3, status_forcelist=(502, 503, 504), allowed_methods=("GET",),
+    retry = Retry(total=retries, backoff_factor=0.3, status_forcelist=(502, 503, 504), allowed_methods=("GET",),
                   respect_retry_after_header=False, raise_on_status=False)
     adapter = HTTPAdapter(max_retries=retry, pool_maxsize=16)
     session.mount("https://", adapter)
@@ -61,16 +61,18 @@ def _build_session() -> requests.Session:
 
 
 session = _build_session()
+# For calls that have a fallback provider: one try only, so a slow provider hands over quickly.
+single_try_session = _build_session(retries=0)
 
 
-def get_json(url: str, params: dict | None = None, service: str = "upstream", deadline: Deadline | None = None):
-    timeout = TIMEOUT_S
+def get_json(url: str, params: dict | None = None, service: str = "upstream", deadline: Deadline | None = None,
+             timeout: float = TIMEOUT_S, retry: bool = True):
     if deadline is not None:
-        timeout = min(TIMEOUT_S, deadline.remaining())
+        timeout = min(timeout, deadline.remaining())
         if timeout <= 0:
             raise DeadlineExceededError("Planning took too long; try again in a minute or use a 25 or 50 mile interval.")
     try:
-        response = session.get(url, params=params, timeout=timeout)
+        response = (session if retry else single_try_session).get(url, params=params, timeout=timeout)
     except requests.Timeout as exc:
         raise UpstreamError(f"The {service.lower()} service did not answer in time.") from exc
     except requests.RequestException as exc:

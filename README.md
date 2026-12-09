@@ -23,7 +23,7 @@ Requirements: Python 3.12+ and Node 20+.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cd backend
-python manage.py test          # 54 tests
+python manage.py test          # 58 tests
 python manage.py runserver
 
 # Frontend (http://localhost:5173), in a second terminal
@@ -119,7 +119,7 @@ variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a
 | Need | Service | Why |
 | --- | --- | --- |
 | Routing | [OSRM](https://project-osrm.org/) public servers (OpenStreetMap data) | Free, no key, returns route alternatives with per-segment distance and time, which the ETAs need. A second public OSRM server is tried if the first fails. |
-| Geocoding | [Photon](https://photon.komoot.io/) (OpenStreetMap data) | Free, no key, built for type-ahead search. Results are biased to North America. |
+| Geocoding | [Photon](https://photon.komoot.io/) (OpenStreetMap data), with [Open-Meteo geocoding](https://open-meteo.com/en/docs/geocoding-api) as the fallback | Free, no key, built for type-ahead search. Results are biased to North America. If Photon does not answer within 4 s or fails, Open-Meteo answers instead (it searches by name, so "Chicago, IL" searches Chicago and puts Illinois first). |
 | Weather | [Open-Meteo](https://open-meteo.com/) forecast API | Free, no key, hourly wind, rain, showers and snowfall in mph and inches, and many locations in one request. |
 | Map | [MapLibre GL JS](https://maplibre.org/) with [OpenFreeMap](https://openfreemap.org/) tiles | Open source, WebGL rendering, feature-state for cheap restyling, and free tiles with no key. |
 
