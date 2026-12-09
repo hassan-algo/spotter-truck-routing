@@ -167,25 +167,6 @@ function addLayers(map: maplibregl.Map) {
       "circle-stroke-width": ["case", selected, 2, 1],
     },
   });
-  // Each route's truck at the slider's hour.
-  map.addLayer({
-    id: "trucks",
-    type: "circle",
-    source: "trucks",
-    paint: {
-      "circle-color": ["case", ["get", "best"], BRAND, ALT_ROUTE],
-      "circle-radius": 9,
-      "circle-stroke-color": "#ffffff",
-      "circle-stroke-width": 2.5,
-    },
-  });
-  map.addLayer({
-    id: "truck-label",
-    type: "symbol",
-    source: "trucks",
-    layout: { "text-field": ["get", "id"], "text-font": FONT, "text-size": 11, "text-allow-overlap": true },
-    paint: { "text-color": "#ffffff" },
-  });
   // While a new trip loads: a dashed arc between its two ends.
   map.addLayer({
     id: "preview",
@@ -206,6 +187,29 @@ function addLayers(map: maplibregl.Map) {
     source: "endpoints",
     layout: { "text-field": ["get", "name"], "text-font": FONT, "text-size": 13, "text-offset": [0, -1.4] },
     paint: { "text-color": "#1f2933", "text-halo-color": "#ffffff", "text-halo-width": 2 },
+  });
+  // Each route's truck at the slider's hour, above the end pins so it shows on arrival.
+  map.addLayer({
+    id: "trucks",
+    type: "circle",
+    source: "trucks",
+    layout: { "circle-sort-key": ["case", ["get", "best"], 1, 0] }, // the recommended truck on top
+    paint: {
+      "circle-color": ["case", ["get", "best"], BRAND, ALT_ROUTE],
+      "circle-radius": 9,
+      "circle-stroke-color": "#ffffff",
+      "circle-stroke-width": 2.5,
+    },
+  });
+  map.addLayer({
+    id: "truck-label",
+    type: "symbol",
+    source: "trucks",
+    layout: {
+      "text-field": ["get", "id"], "text-font": FONT, "text-size": 11, "text-allow-overlap": true,
+      "symbol-sort-key": ["case", ["get", "best"], 1, 0],
+    },
+    paint: { "text-color": "#ffffff" },
   });
 }
 
