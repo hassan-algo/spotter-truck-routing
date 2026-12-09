@@ -166,6 +166,9 @@ button.primary:disabled { opacity: 0.65; cursor: default; }
 .warning-banner .suggestion button:disabled { opacity: 0.65; cursor: default; }
 .heat-tooltip .maplibregl-popup-content { padding: 8px 10px; pointer-events: none; }
 .heat-tooltip .popup dl { margin: 0; }
+/* The rest-stop times ("Sat, 12:30 AM GMT+5") each stay on one line. */
+.heat-tooltip .popup dl.stop-times { grid-template-columns: repeat(2, max-content); }
+.heat-tooltip .popup dl.stop-times dd { white-space: nowrap; }
 .note { margin-top: 12px; font-size: 12.5px; color: var(--ink-soft); padding-left: 10px; border-left: 3px solid var(--line); }
 .empty ol { margin: 8px 0 0; padding-left: 20px; color: var(--ink-soft); font-size: 14px; display: grid; gap: 6px; }
 

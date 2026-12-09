@@ -290,7 +290,7 @@ function stopTooltipHtml(plan: Plan, routeId: string, index: number): string {
   return `
     <div class="popup">
       <div class="popup-head"><span>${STOP_LABELS[stop.kind]} · Route ${escapeHtml(route.id)}, mile ${Math.round(stop.mile)}</span></div>
-      <dl>
+      <dl class="stop-times">
         <div><dt>Arrives</dt><dd>${escapeHtml(formatTime(stop.arrival))}</dd></div>
         <div><dt>Drives on</dt><dd>${escapeHtml(formatTime(leaves))}</dd></div>
       </dl>
@@ -403,7 +403,7 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     // Hovering the heatmap shows the forecast of the cell under the mouse for the slider's hour, from
     // data the map already has. The cell comes from the mouse's lng/lat, as the image is one pixel per cell.
     const tooltip = {
-      popup: new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: "heat-tooltip", offset: 12 }),
+      popup: new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: "heat-tooltip", offset: 12, maxWidth: "340px" }),
       cell: null as number | null,
     };
     heatTooltip.current = tooltip;
