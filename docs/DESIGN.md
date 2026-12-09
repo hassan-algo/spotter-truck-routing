@@ -27,19 +27,20 @@ variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a
 ## Frontend
 
 - `components/MapView.tsx` creates the map once and adds every source and layer once. Later changes only call `setData`
-  (new plan or a different selected route) or `setFeatureState` (slider).
-- **Heatmap slider:** the heatmap cells are built as GeoJSON once per plan, with the cell index as the feature id.
-  Moving the slider only sets a `risk` feature-state on each cell; the fill colour and opacity are read from that state in the
-  layer's paint expression. No new request, no new geometry, no layer rebuild, so the slider stays at the display's frame rate.
+  (new plan, a different selected route or the trucks) or repaint the heatmap canvas (slider).
+- **Heatmap slider:** the heatmap is one tiny canvas, a pixel per grid point, that the map stretches over the corridor as a raster layer
+  with linear resampling, so neighbouring points blend into a smooth surface instead of separate squares (`heatGrid()` and `heatPixels()`
+  in `map/geojson.ts`). Moving the slider only repaints those few pixels in place (`putImageData`) and uploads the small texture; there is no
+  new request, no new geometry and no layer rebuild, so the slider stays at the display's frame rate.
 - Checkpoints are drawn as a circle layer on the GPU, not as DOM markers, so a 10-mile interval (hundreds of points) stays fast.
 - **Truck position:** for the slider's time, each route's truck is at the mile reached between the two checkpoints whose ETAs surround
   that time, placed on the route's own line, so it follows the road rather than cutting across between checkpoints
   (`positionAt()` in `map/geojson.ts`). The three trucks are one GeoJSON source of three points, updated with `setData`.
 - **Play:** the play button moves the slider on by a fraction of an hour every animation frame (4 forecast hours a second;
-  1.5 with "Reduce motion" on), so the trucks glide instead of jumping an hour (up to 65 miles) at a time. The heatmap still steps
-  by whole hours, and only recolours when the hour changes. Playback stops when the last truck arrives; pausing finishes the glide at
+  1.5 with "Reduce motion" on), so the trucks glide instead of jumping an hour (up to 65 miles) at a time. The heatmap cross-fades
+  between the two surrounding whole hours, so its colours change smoothly too. Playback stops when the last truck arrives; pausing finishes the glide at
   the next whole hour, and dragging the slider stops it at once (`playback.ts`).
-- Low heatmap cells are transparent. Hovering a cell shows its wind, rain, snow and level for the slider's hour, from the data already loaded.
+- Low-risk grid points are transparent. Hovering the heatmap shows the wind, rain, snow and level of the grid point under the mouse for the slider's whole hour, from the data already loaded (`heatCellAt()`).
 - The route cards and the form are memoised, so moving the slider re-renders only the slider and the map component.
 - The autocomplete is debounced (250 ms) and cancels stale requests.
 

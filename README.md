@@ -49,7 +49,7 @@ python manage.py runserver
 # Frontend (http://localhost:5173), in a second terminal
 cd frontend
 npm install
-npm test                       # 17 vitest tests
+npm test                       # 27 vitest tests
 npm run dev                    # proxies /api to the Django server
 ```
 
@@ -123,7 +123,7 @@ How a plan request flows through the code, its time budget and the frontend's pe
 | Sample every 10 / 25 / 50 miles at the truck's ETA | `place_checkpoints()`, `truck_durations()` and `with_rest_stops()` in `domain/checkpoints.py`; forecast lookup in `trip_planner.py` | `tests/test_checkpoints.py` (incl. hours of service); `test_api.py` (each checkpoint uses the forecast hour nearest its ETA) |
 | Recommendation order | `CRITERIA`, `ranking_key()` and `recommend()` in `domain/recommendation.py` | `tests/test_recommendation.py` (every tie-break) |
 | 3 route options | `find_routes()` in `services/routing.py` | `test_api.py` (a shared road is not distinct, a parallel road is; variants that repeat a road or detour too far are rejected; a short trip and a single-corridor trip get 3 routes; spurs at the via point are cut out) |
-| 0–48 h corridor heatmap | `domain/heatmap.py` and `_heatmap()` in `trip_planner.py`; slider in `frontend/src/components/MapView.tsx` | `test_api.py` (grid cap; 49 frames per cell, more when the arrival is past 48 h; end to end with fake routing and weather); `geojson.test.ts` and `playback.test.ts` (truck position at fractional hours, playback) |
+| 0–48 h corridor heatmap | `domain/heatmap.py` and `_heatmap()` in `trip_planner.py`; slider in `frontend/src/components/MapView.tsx` | `test_api.py` (grid cap; 49 frames per cell, more when the arrival is past 48 h; end to end with fake routing and weather); `geojson.test.ts`, `heatmap.test.ts` and `playback.test.ts` (truck position at fractional hours, heatmap pixels and hover lookup, playback) |
 | Weather data and provider limits | `services/weather.py`, `services/http.py` | `test_api.py` (parsing, 429 → 503, no call after the deadline) |
 
 ## Limits
