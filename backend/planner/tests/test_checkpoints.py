@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from django.test import SimpleTestCase
 
-from planner.domain.checkpoints import MAX_TRUCK_SPEED_MPH, place_checkpoints, truck_durations
+from planner.domain.checkpoints import MAX_TRUCK_SPEED_MPH, place_checkpoints, truck_durations, with_rest_stops
 from planner.domain.geo import METERS_PER_MILE, decode_polyline, haversine_mi, simplify
 
 DEPARTURE = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
@@ -39,6 +39,35 @@ class CheckpointTests(SimpleTestCase):
     def test_rejects_mismatched_segments(self):
         with self.assertRaises(ValueError):
             place_checkpoints(self.coords, self.distances[:2], self.durations, 10, DEPARTURE)
+
+
+class HoursOfServiceTests(SimpleTestCase):
+    def test_breaks_and_rests_by_driving_time(self):
+        h = 3600
+        cases = [  # driving hours -> (clock hours, 10 h rests)
+            (0, (0, 0)),
+            (8, (8, 0)),  # the break is only needed to drive on past 8 h
+            (9, (9.5, 0)),  # + 30 min break
+            (11, (11.5, 0)),  # end of the shift: arrives before resting
+            (12, (22.5, 1)),  # + break + 10 h rest
+            (20, (31, 1)),  # second shift past 8 h: a second break
+            (23, (44, 2)),  # 2 rests, 3 breaks
+        ]
+        for driving_h, (clock_h, rests) in cases:
+            with self.subTest(driving_h=driving_h):
+                clock, n = with_rest_stops(driving_h * h)
+                self.assertAlmostEqual(clock / h, clock_h)
+                self.assertEqual(n, rests)
+
+    def test_checkpoint_etas_include_the_rest_stops(self):
+        # 900 miles at 60 mph = 15 h of driving: one break, one 10 h rest.
+        coords = [(40.0, -100.0 + i * 1.13) for i in range(16)]
+        cps = place_checkpoints(coords, [60 * MILE] * 15, [3600.0] * 15, 50, DEPARTURE)
+        self.assertEqual(cps[-1].driving_s, 15 * 3600)
+        self.assertEqual(cps[-1].eta, DEPARTURE + timedelta(hours=25.5))
+        self.assertEqual(cps[-1].rests, 1)
+        mile_500 = cps[10]  # 8 h 20 min of driving: after the break, before the rest
+        self.assertEqual(mile_500.eta, DEPARTURE + timedelta(hours=8, minutes=50))
 
 
 class TruckSpeedTests(SimpleTestCase):
