@@ -172,7 +172,7 @@ variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a
 - **Forecast resolution.** Weather is hourly and on a ~7-mile grid (coarser on very long trips, see below); conditions between checkpoints are represented by the nearest checkpoint.
 - **Public, free services.** OSRM, Photon and Open-Meteo are rate-limited public endpoints. Open-Meteo's free tier allows about 600 locations a minute.
   A coast-to-coast trip at a 10-mile interval would need about 730, so one plan is capped at 280 locations (see Request flow).
-  Trade-off: on such trips neighbouring checkpoints share one forecast cell of up to 0.3–0.4° (20–28 miles), coarser than the 10-mile
+  Trade-off: on such trips neighbouring checkpoints share one forecast cell of about 0.5° (roughly 27–35 miles), coarser than the 10-mile
   sampling; the checkpoints themselves and their ETAs keep the chosen spacing. If the provider still answers 429 (e.g. several plans in one minute),
   the API returns 503 "Weather provider is rate-limited; wait a minute or use 25/50 mi". Forecasts that arrived stay cached in memory
   per server instance (no Redis or paid plan, by design for this exercise).
