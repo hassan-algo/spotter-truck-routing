@@ -1,5 +1,6 @@
 """Geocoding tests with Photon and Open-Meteo replaced by fakes (no network)."""
 
+import time
 from unittest import mock
 
 import requests
@@ -7,7 +8,7 @@ from django.core.cache import cache
 from django.test import SimpleTestCase
 
 from planner.serializers import PlaceField
-from planner.services.geocoding import PHOTON_TIMEOUT_S, PHOTON_URL
+from planner.services.geocoding import PHOTON_TIMEOUT_S, PHOTON_URL, search_places
 
 
 class FakeResponse:
@@ -65,3 +66,44 @@ class GeocodingFallbackTests(SimpleTestCase):
             response = self.client.get("/api/geocode", {"q": "Chicago, IL"})
         self.assertEqual(response.status_code, 502)
         self.assertEqual(response.json(), {"error": "Could not reach the geocoding service."})
+
+
+def photon(*cities, delay=0.0):
+    """A fake Photon answer for `cities` ((name, state, lat, lon)), after `delay` seconds."""
+    def get(*args, **kwargs):
+        time.sleep(delay)
+        return FakeResponse(200, {"features": [
+            {"geometry": {"coordinates": [lon, lat]}, "properties": {"name": name, "state": state, "countrycode": "US"}}
+            for name, state, lat, lon in cities]})
+    return get
+
+
+@mock.patch("planner.services.geocoding.PHOTON_PREFERRED_S", 0.2)
+class GeocodingRaceTests(SimpleTestCase):
+    """Photon and Open-Meteo are asked at once, so a slow Photon does not hold up the suggestions."""
+
+    def setUp(self):
+        cache.clear()
+
+    def search(self, photon_get, open_meteo_answer):
+        with mock.patch("planner.services.http.single_try_session.get", side_effect=photon_get), \
+                mock.patch("planner.services.http.session.get", return_value=open_meteo_answer):
+            started = time.monotonic()
+            labels = [place.label for place in search_places("Denv")]
+            return labels, time.monotonic() - started
+
+    def test_a_quick_photon_answer_is_preferred(self):
+        labels, _ = self.search(photon(("Denver", "Colorado", 39.7, -105.0), delay=0.05),
+                                open_meteo(("Denver", "Pennsylvania", "US", 40.2, -76.1)))
+        self.assertEqual(labels, ["Denver, Colorado, US"])
+
+    def test_a_slow_photon_does_not_hold_up_the_answer(self):
+        labels, took = self.search(photon(("Denver", "Colorado", 39.7, -105.0), delay=1.5),
+                                   open_meteo(("Denver", "Colorado", "US", 39.74, -104.98)))
+        self.assertEqual(labels, ["Denver, Colorado, US"])
+        self.assertLess(took, 1.0)  # Open-Meteo's answer, without waiting out Photon
+
+    def test_a_slow_photon_still_answers_when_open_meteo_finds_nothing(self):
+        labels, _ = self.search(photon(("1600 Pennsylvania Ave", "District of Columbia", 38.9, -77.0), delay=0.4),
+                                open_meteo())
+        self.assertEqual(labels, ["1600 Pennsylvania Ave, District of Columbia, US"])

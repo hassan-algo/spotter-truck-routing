@@ -1,17 +1,21 @@
-"""Place search: Photon first (OpenStreetMap data, free, no key, allows type-ahead), Open-Meteo's
-geocoder as the fallback when Photon is slow or down. Both are free and keyless."""
+"""Place search: Photon (OpenStreetMap data, free, no key, allows type-ahead) and Open-Meteo's
+geocoder, asked at the same time. Photon's answer is preferred when it comes within
+PHOTON_PREFERRED_S; otherwise the first useful answer wins, so a slow Photon never holds up
+the suggestions. Both are free and keyless."""
 
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 from django.core.cache import cache
 
-from .http import UpstreamError, get_json
+from .http import get_json
 
 PHOTON_URL = "https://photon.komoot.io/api/"
-PHOTON_TIMEOUT_S = 4  # Photon is sometimes very slow; past this the fallback answers instead
+PHOTON_TIMEOUT_S = 4  # Photon is sometimes very slow; past this only Open-Meteo can answer
+PHOTON_PREFERRED_S = 1.0  # how long Photon's (better) answer is waited for before taking the first one
 # Bias results to North America, where the truck use case lives.
 NORTH_AMERICA_BBOX = "-170,14,-50,72"
 CACHE_TTL_S = 24 * 3600
@@ -77,6 +81,33 @@ def _open_meteo(query: str, limit: int) -> list[Place]:
                   r["latitude"], r["longitude"]) for r in results[:limit]]
 
 
+# Shared by all searches. Not shut down per call: a Photon search that lost the race finishes
+# (or times out) in the background instead of holding up the answer.
+_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="geocode")
+
+
+def _race(query: str, limit: int) -> list[Place]:
+    """Both providers at once: Photon if it answers within PHOTON_PREFERRED_S, else the first
+    non-empty answer, else an empty list. Raises Open-Meteo's (friendly) error if both fail."""
+    photon = _pool.submit(_photon, query, limit)
+    fallback = _pool.submit(_open_meteo, query, limit)
+    wait([photon], timeout=PHOTON_PREFERRED_S)
+    pending: set[Future] = {photon, fallback}
+    while True:
+        for future in (photon, fallback):  # Photon first when both are done
+            if future in pending and future.done():
+                pending.discard(future)
+                if future.exception() is None and future.result():
+                    return future.result()
+        if not pending:
+            break
+        wait(pending, return_when=FIRST_COMPLETED)
+    for future in (fallback, photon):
+        if future.exception() is None:
+            return []  # one of them answered, with nothing found
+    raise fallback.exception()
+
+
 def search_places(query: str, limit: int = 5) -> list[Place]:
     query = query.strip()
     if len(query) < 2:
@@ -86,9 +117,6 @@ def search_places(query: str, limit: int = 5) -> list[Place]:
     if cached is not None:
         return cached
 
-    try:
-        places = _photon(query, limit)
-    except UpstreamError:
-        places = _open_meteo(query, limit)  # its own error is the friendly one if both fail
+    places = _race(query, limit)
     cache.set(key, places, CACHE_TTL_S)
     return places

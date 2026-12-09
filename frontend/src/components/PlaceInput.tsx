@@ -13,7 +13,9 @@ interface Props {
   placeholder: string;
 }
 
-const DEBOUNCE_MS = 250;
+const DEBOUNCE_MS = 200;
+// Answers already seen, so going back to an earlier spelling (backspace) shows them at once.
+const answered = new Map<string, Place[]>();
 
 /** A text box with place suggestions (an ARIA combobox). */
 export default function PlaceInput({ label, value, onChange, placeholder }: Props) {
@@ -21,6 +23,7 @@ export default function PlaceInput({ label, value, onChange, placeholder }: Prop
   const [suggestions, setSuggestions] = useState<Place[]>([]);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
+  const [searching, setSearching] = useState(false);
   const lastPicked = useRef(value.text);
 
   // Look up suggestions shortly after the user stops typing; cancel stale requests.
@@ -28,17 +31,36 @@ export default function PlaceInput({ label, value, onChange, placeholder }: Prop
     const query = value.text.trim();
     if (query.length < 2 || query === lastPicked.current) {
       setSuggestions([]);
+      setSearching(false);
       return;
     }
+    const show = (places: Place[]) => {
+      setSuggestions(places);
+      setActive(-1);
+      setOpen(true);
+    };
+    const key = query.toLowerCase();
+    const known = answered.get(key);
+    if (known) {
+      show(known);
+      setSearching(false);
+      return;
+    }
+    // The last suggestions stay on screen until the new ones arrive, so the list does not flicker.
+    setSearching(true);
     const controller = new AbortController();
     const timer = setTimeout(() => {
       searchPlaces(query, controller.signal)
         .then((places) => {
-          setSuggestions(places);
-          setActive(-1);
-          setOpen(true);
+          answered.set(key, places);
+          show(places);
+          setSearching(false);
         })
-        .catch(() => setSuggestions([])); // suggestions are optional; the API geocodes text too
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === "AbortError") return; // a newer search took over
+          setSuggestions([]); // suggestions are optional; the API geocodes text too
+          setSearching(false);
+        });
     }, DEBOUNCE_MS);
     return () => {
       clearTimeout(timer);
@@ -80,6 +102,7 @@ export default function PlaceInput({ label, value, onChange, placeholder }: Prop
         aria-controls={listId}
         aria-autocomplete="list"
         aria-activedescendant={active >= 0 ? `${id}-opt-${active}` : undefined}
+        aria-busy={searching}
         autoComplete="off"
         placeholder={placeholder}
         value={value.text}
@@ -88,6 +111,7 @@ export default function PlaceInput({ label, value, onChange, placeholder }: Prop
         onFocus={() => suggestions.length > 0 && setOpen(true)}
         onBlur={() => setOpen(false)}
       />
+      {searching && <span className="place-searching" aria-hidden />}
       {showList && (
         <ul id={listId} role="listbox" className="suggestions">
           {suggestions.map((place, i) => (

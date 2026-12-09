@@ -74,6 +74,11 @@ button, input { font: inherit; color: inherit; }
 .field input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgb(11 79 99 / 15%); }
 
 .place-input { position: relative; }
+/* A small spinner inside the box while suggestions load. */
+.place-searching {
+  position: absolute; right: 10px; bottom: 11px; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--line); border-top-color: var(--brand); animation: spin 0.8s linear infinite; pointer-events: none;
+}
 .suggestions {
   position: absolute; z-index: 10; top: 100%; left: 0; right: 0; margin: 4px 0 0; padding: 4px;
   list-style: none; background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow);
