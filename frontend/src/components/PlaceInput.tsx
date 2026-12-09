@@ -29,7 +29,8 @@ export default function PlaceInput({ label, value, onChange, placeholder }: Prop
   // Look up suggestions shortly after the user stops typing; cancel stale requests.
   useEffect(() => {
     const query = value.text.trim();
-    if (query.length < 2 || query === lastPicked.current) {
+    // Nothing to suggest for a place already chosen: picked here, or filled in by an example trip.
+    if (query.length < 2 || query === lastPicked.current || value.place?.label === value.text) {
       setSuggestions([]);
       setSearching(false);
       return;
