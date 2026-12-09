@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.env.*
+
+# Node
+node_modules/
+frontend/dist/
+
+# Tooling
+.vercel/
+.DS_Store
+
+# Personal notes stay out of the repo
+notes/
+*loom*
