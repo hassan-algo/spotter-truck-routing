@@ -1,6 +1,8 @@
 from django.test import SimpleTestCase
 
-from planner.domain.recommendation import checkpoint_coverage, recommend, summarize_route
+from planner.domain.recommendation import (
+    NO_TRAVEL_WARNING, SEVERE_WARNING, checkpoint_coverage, recommend, summarize_route,
+)
 from planner.domain.risk import RiskLevel as L
 
 HOUR = 3600
@@ -53,7 +55,8 @@ class RankingTests(SimpleTestCase):
     def test_full_risk_tie_goes_to_shortest_travel_time(self):
         rec = recommend([route("A", duration_h=10), route("B", duration_h=9), route("C", duration_h=11)])
         self.assertEqual(rec.ranking, ["B", "A", "C"])
-        self.assertIn("shorter travel time (9h 00m vs 10h 00m)", rec.reasons["A"])
+        self.assertEqual(rec.reasons["A"],
+                         "Same Severe/High miles and average risk; shorter travel time (9h 00m vs 10h 00m)")
 
     def test_no_travel_miles_rank_behind_any_drivable_route(self):
         rec = recommend([route("A", no_travel=1), route("B", severe=50)])
@@ -69,6 +72,17 @@ class RankingTests(SimpleTestCase):
         a = summarize_route("A", 100, 10 * HOUR, [(0, L.LOW), (100, L.LOW)])
         b = summarize_route("B", 100.00001, 9 * HOUR, [(0, L.LOW), (100.00001, L.LOW)])
         self.assertEqual(recommend([a, b]).best_route_id, "B")  # decided by time, not 0.00001 mi
+
+    def test_no_warning_when_the_best_route_is_clear_of_severe_weather(self):
+        self.assertIsNone(recommend([route("A", high=50), route("B", severe=5)]).warning)
+
+    def test_warning_when_every_route_crosses_no_travel_weather(self):
+        rec = recommend([route("A", no_travel=5), route("B", no_travel=10)])
+        self.assertEqual(rec.warning, NO_TRAVEL_WARNING)
+
+    def test_softer_warning_when_every_route_crosses_severe_weather(self):
+        rec = recommend([route("A", severe=5), route("B", severe=10)])
+        self.assertEqual(rec.warning, SEVERE_WARNING)
 
     def test_needs_at_least_one_route(self):
         with self.assertRaises(ValueError):

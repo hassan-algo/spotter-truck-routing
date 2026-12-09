@@ -100,6 +100,7 @@ class Recommendation:
     best_route_id: str
     ranking: list[str]  # route ids, best first
     reasons: dict[str, str]  # other route id -> why the best route beat it
+    warning: str | None  # set when even the best route crosses Severe or No Travel weather
 
 
 def _format(value: float, unit: str) -> str:
@@ -117,8 +118,24 @@ def explain(best: RouteRiskSummary, other: RouteRiskSummary) -> str:
         a, b = getter(best), getter(other)
         if a != b:
             verb = {"mi": "fewer", "": "lower", "s": "shorter"}[unit]
-            return f"{verb} {label} ({_format(a, unit)} vs {_format(b, unit)})"
+            reason = f"{verb} {label} ({_format(a, unit)} vs {_format(b, unit)})"
+            if label == "travel time":
+                reason = "Same Severe/High miles and average risk; " + reason
+            return reason
     return "same risk and travel time"
+
+
+NO_TRAVEL_WARNING = "Every option crosses No Travel weather. Do not depart at this time."
+SEVERE_WARNING = "Every option crosses Severe weather. Consider a later departure."
+
+
+def departure_warning(best: RouteRiskSummary) -> str | None:
+    """A warning when even the best route is not safe; None when it is."""
+    if round(best.no_travel_miles, MILES_PRECISION) > 0:
+        return NO_TRAVEL_WARNING
+    if round(best.severe_miles, MILES_PRECISION) > 0:
+        return SEVERE_WARNING
+    return None
 
 
 def recommend(summaries: list[RouteRiskSummary]) -> Recommendation:
@@ -131,4 +148,5 @@ def recommend(summaries: list[RouteRiskSummary]) -> Recommendation:
         best_route_id=best.route_id,
         ranking=[s.route_id for s in ordered],
         reasons={s.route_id: explain(best, s) for s in ordered[1:]},
+        warning=departure_warning(best),
     )
