@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arcCoordinates, buildTrack, mileAt, positionAt, routeTracks, stopsGeoJson, trucksGeoJson } from "./geojson";
+import { arcCoordinates, buildTrack, mileAt, nearestLine, positionAt, routeTracks, stopsGeoJson, trucksGeoJson } from "./geojson";
 import type { Plan } from "../api";
 
 // Along the equator 1° of longitude is about 69.1 miles; the track's miles are scaled to the road.
@@ -89,5 +89,25 @@ describe("the forecast slider's last hour", () => {
     const at = (hour: number) => trucksGeoJson(tracks, start + hour * 3_600_000).features[0].geometry.coordinates;
     expect(at(plan.heatmap.hours)).toEqual([-90, 42]);
     expect(at(48)).not.toEqual([-90, 42]); // the old fixed 48 h end stopped short
+  });
+});
+
+describe("nearestLine", () => {
+  // Two parallel routes 10 px apart, and a third that is a single point.
+  const lines = [
+    { id: "A", points: [[0, 0], [100, 0]] as [number, number][] },
+    { id: "B", points: [[0, 10], [50, 10], [100, 10]] as [number, number][] },
+    { id: "C", points: [[200, 200]] as [number, number][] },
+  ];
+
+  it("picks the line closest to the click, measured to the segment and not only its vertices", () => {
+    expect(nearestLine([50, 3], lines)).toBe("A");
+    expect(nearestLine([25, 7], lines)).toBe("B");
+    expect(nearestLine([150, 4], lines)).toBe("A"); // past both ends: A's end is closer
+    expect(nearestLine([195, 195], lines)).toBe("C");
+  });
+
+  it("is undefined when nothing is near", () => {
+    expect(nearestLine([0, 0], [])).toBeUndefined();
   });
 });

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl, { type CanvasSource, type GeoJSONSource, type LngLatBoundsLike } from "maplibre-gl";
-import type { Point } from "geojson";
+import type { LineString, MultiLineString, Point } from "geojson";
 import type { Place, Plan } from "../api";
 import { escapeHtml, formatTime } from "../format";
 import {
-  EMPTY, type HeatGrid, arcCoordinates, checkpointsGeoJson, endpointsGeoJson, heatCellAt, heatGrid, heatPixels, placesGeoJson,
-  routeLabelsGeoJson, routesGeoJson, routeTracks, STOP_LABELS, stopsGeoJson, trucksGeoJson,
+  EMPTY, type HeatGrid, arcCoordinates, checkpointsGeoJson, endpointsGeoJson, heatCellAt, heatGrid, heatPixels, nearestLine,
+  placesGeoJson, routeLabelsGeoJson, routesGeoJson, routeTracks, STOP_LABELS, stopsGeoJson, trucksGeoJson,
 } from "../map/geojson";
 import { RISK_COLORS, RISK_LABELS } from "../risk";
 
@@ -22,6 +22,7 @@ const FIT_MS = 900; // the correction to the real routes once they arrive
 const FADE_IN_MS = 600;
 const FADE_OUT_MS = 250;
 const MAX_ZOOM = 9;
+const ROUTE_HIT_PX = 18; // the invisible width around each route line that takes its clicks
 
 /** "#rrggbb" plus an alpha, as rgba(). */
 function rgba(hex: string, alpha: number): string {
@@ -156,6 +157,14 @@ function addLayers(map: maplibregl.Map, heatCanvas: HTMLCanvasElement) {
         ["case", ["get", "best"], rgba(BRAND, 0.8), rgba(ALT_ROUTE, 0.8)]],
       "line-width": ["case", selected, 5, 3],
     },
+  });
+  // The routes are thin; this invisible wide copy is what the mouse actually hits.
+  map.addLayer({
+    id: "route-hit",
+    type: "line",
+    source: "routes",
+    layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": "#000000", "line-width": ROUTE_HIT_PX, "line-opacity": 0 },
   });
   map.addLayer({
     id: "route-label",
@@ -385,19 +394,31 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     });
 
     const popup = new maplibregl.Popup({ maxWidth: "280px", offset: 10 });
-    map.on("click", "checkpoints", (event) => {
-      const feature = event.features?.[0];
+    map.on("click", (event) => {
       const current = planRef.current;
-      if (!feature || !current || faded.current) return;
-      const { route, index } = feature.properties as { route: string; index: number };
-      const [lon, lat] = (feature.geometry as Point).coordinates;
-      popup.setLngLat([lon, lat]).setHTML(checkpointPopupHtml(current, route, index)).addTo(map);
-    });
-    map.on("click", "route-line", (event) => {
-      // A checkpoint on top of the line gets its own popup; do not also switch routes.
-      if (faded.current) return;
-      if (map.queryRenderedFeatures(event.point, { layers: ["checkpoints"] }).length) return;
-      const id = event.features?.[0]?.properties?.id;
+      if (!current || faded.current) return;
+      // A checkpoint of the selected route right under the mouse opens its popup. Any other click near
+      // a route selects the closest one, even over the other routes' checkpoints, which sit on the line.
+      const checkpoint = map.queryRenderedFeatures(event.point, { layers: ["checkpoints"] })
+        .find((feature) => feature.properties.selected);
+      if (checkpoint) {
+        const { route, index } = checkpoint.properties as { route: string; index: number };
+        const [lon, lat] = (checkpoint.geometry as Point).coordinates;
+        popup.setLngLat([lon, lat]).setHTML(checkpointPopupHtml(current, route, index)).addTo(map);
+        return;
+      }
+      const near = map.queryRenderedFeatures(event.point, { layers: ["route-hit"] });
+      const id = nearestLine([event.point.x, event.point.y], near.flatMap((feature) => {
+        const geometry = feature.geometry as LineString | MultiLineString;
+        const parts = geometry.type === "LineString" ? [geometry.coordinates] : geometry.coordinates;
+        return parts.map((part) => ({
+          id: feature.properties.id as string,
+          points: part.map(([lon, lat]): [number, number] => {
+            const { x, y } = map.project([lon, lat]);
+            return [x, y];
+          }),
+        }));
+      }));
       if (id) onSelectRef.current(id);
     });
     // Hovering the heatmap shows the forecast of the cell under the mouse for the slider's hour, from
@@ -414,6 +435,9 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     map.on("mousemove", (event) => {
       const current = planRef.current;
       const cellGrid = gridRef.current;
+      const clickable = current && !faded.current
+        && map.queryRenderedFeatures(event.point, { layers: ["route-hit", "checkpoints"] }).length;
+      map.getCanvas().style.cursor = clickable ? "pointer" : "";
       // A rest stop under the mouse gets its own tooltip, in place of the heatmap's.
       const stop = current && !faded.current ? map.queryRenderedFeatures(event.point, { layers: ["stops"] })[0] : undefined;
       if (stop) {
@@ -433,11 +457,6 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
       tooltip.popup.setLngLat(event.lngLat).addTo(map);
     });
     map.on("mouseout", hideTooltip);
-
-    for (const layer of ["checkpoints", "route-line"]) {
-      map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
-      map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
-    }
 
     return () => {
       map.remove();

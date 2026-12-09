@@ -299,4 +299,27 @@ export function arcCoordinates(from: [number, number], to: [number, number], bow
   return points;
 }
 
+/**
+ * Which of `lines` (each a polyline in screen pixels) passes closest to `point`, for picking the
+ * route under a click when the wide hit area of more than one route covers it. Undefined when empty.
+ */
+export function nearestLine(point: [number, number], lines: { id: string; points: [number, number][] }[]): string | undefined {
+  let best: string | undefined;
+  let bestDistance = Infinity;
+  for (const { id, points } of lines) {
+    for (let i = 0; i < points.length; i++) {
+      const d = distanceToSegment(point, points[i], points[Math.min(i + 1, points.length - 1)]);
+      if (d < bestDistance) [best, bestDistance] = [id, d];
+    }
+  }
+  return best;
+}
+
+function distanceToSegment([px, py]: [number, number], [ax, ay]: [number, number], [bx, by]: [number, number]): number {
+  const [dx, dy] = [bx - ax, by - ay];
+  const lengthSq = dx * dx + dy * dy;
+  const t = lengthSq ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSq)) : 0;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
 export const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };

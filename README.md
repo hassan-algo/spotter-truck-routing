@@ -49,7 +49,7 @@ python manage.py runserver
 # Frontend (http://localhost:5173), in a second terminal
 cd frontend
 npm install
-npm test                       # 27 vitest tests
+npm test                       # 31 vitest tests
 npm run dev                    # proxies /api to the Django server
 ```
 
