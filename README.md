@@ -32,7 +32,7 @@ Requirements: Python 3.12+ and Node 20+.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cd backend
-python manage.py test          # 62 tests
+python manage.py test          # 70 tests
 python manage.py runserver
 
 # Frontend (http://localhost:5173), in a second terminal
@@ -180,7 +180,7 @@ variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a
 | 45–54 mph + > 30,000 lb → No Travel; 35–44 mph + > 40,000 lb → Severe | `wind_level()` in `risk.py` | `test_risk.py` (each load rule, at and over the weight limit) |
 | Sample every 10 / 25 / 50 miles at the truck's ETA | `place_checkpoints()`, `truck_durations()` and `with_rest_stops()` in `domain/checkpoints.py`; forecast lookup in `trip_planner.py` | `tests/test_checkpoints.py` (incl. hours of service); `test_api.py` (each checkpoint uses the forecast hour nearest its ETA) |
 | Recommendation order | `CRITERIA`, `ranking_key()` and `recommend()` in `domain/recommendation.py` | `tests/test_recommendation.py` (every tie-break) |
-| 3 route options | `find_routes()` in `services/routing.py` | `test_api.py` (a shared road is not distinct, a parallel road is; variants that repeat a road or detour too far are rejected) |
+| 3 route options | `find_routes()` in `services/routing.py` | `test_api.py` (a shared road is not distinct, a parallel road is; variants that repeat a road or detour too far are rejected; a short trip and a single-corridor trip get 3 routes; spurs at the via point are cut out) |
 | 0–48 h corridor heatmap | `domain/heatmap.py` and `_heatmap()` in `trip_planner.py`; slider in `frontend/src/components/MapView.tsx` | `test_api.py` (grid cap; 49 frames per cell, more when the arrival is past 48 h; end to end with fake routing and weather); `geojson.test.ts` and `playback.test.ts` (truck position at fractional hours, playback) |
 | Weather data and provider limits | `services/weather.py`, `services/http.py` | `test_api.py` (parsing, 429 → 503, no call after the deadline) |
 
