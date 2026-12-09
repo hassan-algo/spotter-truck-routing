@@ -4,7 +4,7 @@ import type { Point } from "geojson";
 import type { Place, Plan } from "../api";
 import { escapeHtml, formatTime } from "../format";
 import {
-  EMPTY, checkpointsGeoJson, endpointsGeoJson, heatCellsGeoJson, placesGeoJson, routeLabelsGeoJson, routesGeoJson,
+  EMPTY, arcCoordinates, checkpointsGeoJson, endpointsGeoJson, heatCellsGeoJson, placesGeoJson, routeLabelsGeoJson, routesGeoJson,
   routeTracks, trucksGeoJson,
 } from "../map/geojson";
 import { RISK_COLORS, RISK_LABELS } from "../risk";
@@ -14,7 +14,10 @@ const FONT = ["Noto Sans Bold"];
 const BRAND = "#0b4f63";
 const ALT_ROUTE = "#7b8794";
 const HOUR_MS = 3_600_000;
-const FLY_MS = 2000; // the fly-in to a new trip while its plan loads
+const FLY_MS = 3800; // the fly-in to a new trip while its plan loads: slow enough to read as a camera move
+const FLY_ARC_ZOOM = 0.7; // how far it pulls out (in zoom levels) at the top of its arc
+const DRAW_MS = 1800; // the curved preview line drawing itself from origin to destination
+const PREVIEW_OPACITY = 0.6;
 const FIT_MS = 900; // the correction to the real routes once they arrive
 const FADE_IN_MS = 600;
 const FADE_OUT_MS = 250;
@@ -45,6 +48,9 @@ const FADED: [layer: string, property: string][] = [
   ["trucks", "circle-stroke-opacity"],
   ["truck-label", "text-opacity"],
 ];
+
+// Slow at both ends, so the camera eases away and settles rather than starting or stopping abruptly.
+const easeInOutCubic = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -180,13 +186,13 @@ function addLayers(map: maplibregl.Map) {
     layout: { "text-field": ["get", "id"], "text-font": FONT, "text-size": 11, "text-allow-overlap": true },
     paint: { "text-color": "#ffffff" },
   });
-  // While a new trip loads: a dashed straight line between its two ends.
+  // While a new trip loads: a dashed arc between its two ends.
   map.addLayer({
     id: "preview",
     type: "line",
     source: "preview",
-    layout: { "line-cap": "round" },
-    paint: { "line-color": BRAND, "line-width": 2.5, "line-opacity": 0.55, "line-dasharray": [1.5, 2] },
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: { "line-color": BRAND, "line-width": 2.5, "line-opacity": PREVIEW_OPACITY, "line-dasharray": [1.5, 2] },
   });
   map.addLayer({
     id: "endpoints",
@@ -264,6 +270,7 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
   const flight = useRef<{ after: (() => void) | null } | null>(null); // the fly-in, while it runs
   const faded = useRef(false); // the routes and heatmap are faded out
   const pulses = useRef<maplibregl.Marker[]>([]);
+  const drawing = useRef(0); // the preview line's draw-in animation frame
   planRef.current = plan;
   hourRef.current = hour;
   onSelectRef.current = onSelectRoute;
@@ -350,6 +357,24 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     };
   }, []);
 
+  // Runs `then` once the fly-in has landed (or at once if none is under way), unless another trip
+  // has started meanwhile.
+  function afterFlight(then: () => void) {
+    const trip = tripId.current;
+    const run = () => {
+      if (tripId.current === trip) then();
+    };
+    const running = flight.current;
+    if (!running) return run();
+    const before = running.after;
+    running.after = before
+      ? () => {
+          before();
+          run();
+        }
+      : run;
+  }
+
   // A new plan: load the heatmap cells and endpoints, and fit the map to the routes.
   useEffect(() => {
     const map = mapRef.current;
@@ -362,14 +387,19 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
       heatTooltip.current.popup.remove();
     }
     if (!plan) return;
-    if (faded.current) {
+    const reveal = () => {
+      if (!faded.current) return;
       faded.current = false;
       setRoutesOpacity(map, 1, reducedMotion() ? 0 : FADE_IN_MS);
+    };
+    // A re-plan of the same trip leaves the camera alone.
+    if (!awaitingTrip.current) {
+      reveal();
+      return;
     }
-    // A new trip's routes: settle on them, unless the fly-in already shows them about right or
-    // the user has taken the map. A re-plan of the same trip leaves the camera alone.
-    if (!awaitingTrip.current) return;
     awaitingTrip.current = false;
+    // A new trip's routes: once the fly-in has landed, fade them in and settle on them, unless the
+    // fly-in already shows them about right or the user has taken the map.
     const fit = () => {
       if (userMoved.current) return;
       const camera = map.cameraForBounds(planBounds(plan), { padding: fitPadding(map), maxZoom: MAX_ZOOM });
@@ -378,8 +408,10 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
       }
       map.easeTo({ ...camera, duration: reducedMotion() ? 0 : FIT_MS });
     };
-    if (flight.current) flight.current.after = fit; // let the fly-in finish first, then correct
-    else fit();
+    afterFlight(() => {
+      reveal();
+      fit();
+    });
   }, [ready, plan]);
 
   // A new trip while its plan loads: pins on both ends, a dashed line between them, and a
@@ -388,20 +420,30 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     const map = mapRef.current;
     if (!ready || !map) return;
     const clearPreview = () => {
+      cancelAnimationFrame(drawing.current);
       (map.getSource("preview") as GeoJSONSource).setData(EMPTY);
+      map.setPaintProperty("preview", "line-opacity-transition", { duration: 0, delay: 0 });
+      map.setPaintProperty("preview", "line-opacity", PREVIEW_OPACITY);
       pulses.current.forEach((marker) => marker.remove());
       pulses.current = [];
     };
     if (!pendingTrip) {
-      // Loading is over. If the plan failed, the map stays where it is and the last plan comes back.
-      clearPreview();
+      // Loading is over: once the fly-in has landed, the preview fades as the routes fade in.
+      // If the plan failed, the map stays where it is and the last plan comes back.
       awaitingTrip.current = false;
-      const current = planRef.current;
-      (map.getSource("endpoints") as GeoJSONSource).setData(current ? endpointsGeoJson(current) : EMPTY);
-      if (faded.current) {
-        faded.current = false;
-        setRoutesOpacity(map, 1, reducedMotion() ? 0 : FADE_IN_MS);
-      }
+      afterFlight(() => {
+        cancelAnimationFrame(drawing.current);
+        pulses.current.forEach((marker) => marker.remove());
+        pulses.current = [];
+        map.setPaintProperty("preview", "line-opacity-transition", { duration: reducedMotion() ? 0 : FADE_IN_MS, delay: 0 });
+        map.setPaintProperty("preview", "line-opacity", 0);
+        const current = planRef.current;
+        (map.getSource("endpoints") as GeoJSONSource).setData(current ? endpointsGeoJson(current) : EMPTY);
+        if (faded.current) {
+          faded.current = false;
+          setRoutesOpacity(map, 1, reducedMotion() ? 0 : FADE_IN_MS);
+        }
+      });
       return;
     }
     if (pendingTrip.id !== tripId.current) {
@@ -418,11 +460,25 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     (map.getSource("endpoints") as GeoJSONSource).setData(placesGeoJson(ends));
     if (!origin || !destination || pulses.current.length) return; // wait for both ends; fly once
     pulses.current = ends.map((place) => pulseMarker(place).addTo(map));
-    (map.getSource("preview") as GeoJSONSource).setData({
+    // The arc draws itself from the origin to the destination while the camera moves.
+    const arc = arcCoordinates([origin.lon, origin.lat], [destination.lon, destination.lat]);
+    const preview = map.getSource("preview") as GeoJSONSource;
+    const drawn = (count: number) => preview.setData({
       type: "Feature",
       properties: {},
-      geometry: { type: "LineString", coordinates: [[origin.lon, origin.lat], [destination.lon, destination.lat]] },
+      geometry: { type: "LineString", coordinates: arc.slice(0, Math.max(count, 2)) },
     });
+    if (reducedMotion()) {
+      drawn(arc.length);
+    } else {
+      const started = performance.now();
+      const frame = (now: number) => {
+        const t = Math.min((now - started) / DRAW_MS, 1);
+        drawn(Math.ceil(easeInOutCubic(t) * (arc.length - 1)) + 1);
+        if (t < 1) drawing.current = requestAnimationFrame(frame);
+      };
+      drawing.current = requestAnimationFrame(frame);
+    }
     if (userMoved.current) return;
     const bounds = new maplibregl.LngLatBounds([origin.lon, origin.lat], [origin.lon, origin.lat]).extend([
       destination.lon, destination.lat,
@@ -432,7 +488,9 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     if (reducedMotion()) {
       map.jumpTo(camera);
     } else {
-      map.flyTo({ ...camera, duration: FLY_MS });
+      // A slight pull-out at the top of the arc, then in to the trip.
+      const peak = Math.max(Math.min(map.getZoom(), camera.zoom ?? map.getZoom()) - FLY_ARC_ZOOM, 1);
+      map.flyTo({ ...camera, duration: FLY_MS, easing: easeInOutCubic, minZoom: peak });
       flight.current = { after: null }; // after flyTo, whose stop() of any earlier move fires its own moveend
     }
   }, [ready, pendingTrip]);

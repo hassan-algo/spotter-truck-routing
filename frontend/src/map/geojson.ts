@@ -137,4 +137,27 @@ export function trucksGeoJson(tracks: Track[], time: number): FeatureCollection<
   };
 }
 
+/**
+ * A gentle arc from `from` to `to` ([lon, lat]): a quadratic Bézier whose control point sits off the
+ * middle of the straight line by `bow` times its length, on the north side (east for a north-south
+ * trip). `steps` + 1 points, starting at `from` and ending exactly at `to`.
+ */
+export function arcCoordinates(from: [number, number], to: [number, number], bow = 0.18, steps = 64): [number, number][] {
+  const [x0, y0] = from;
+  const [x2, y2] = to;
+  let [nx, ny] = [-(y2 - y0), x2 - x0]; // perpendicular to the line, same length
+  if (ny < 0 || (ny === 0 && nx < 0)) [nx, ny] = [-nx, -ny];
+  const x1 = (x0 + x2) / 2 + nx * bow;
+  const y1 = (y0 + y2) / 2 + ny * bow;
+  const points: [number, number][] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const a = (1 - t) * (1 - t);
+    const b = 2 * (1 - t) * t;
+    const c = t * t;
+    points.push([a * x0 + b * x1 + c * x2, a * y0 + b * y1 + c * y2]);
+  }
+  return points;
+}
+
 export const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };

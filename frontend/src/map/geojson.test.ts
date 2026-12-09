@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { positionAt, routeTracks, trucksGeoJson, type Track } from "./geojson";
+import { arcCoordinates, positionAt, routeTracks, trucksGeoJson, type Track } from "./geojson";
 import type { Plan } from "../api";
 
 const track: Track = { id: "A", best: true, times: [0, 100, 200], points: [[0, 0], [10, 0], [10, 20]] };
@@ -13,6 +13,17 @@ describe("positionAt", () => {
   it("interpolates between the checkpoints either side of the time", () => {
     expect(positionAt(track, 50)).toEqual([5, 0]);
     expect(positionAt(track, 150)).toEqual([10, 10]);
+  });
+});
+
+describe("arcCoordinates", () => {
+  it("runs from one end to the other, bowed to the north", () => {
+    const arc = arcCoordinates([-100, 40], [-90, 40]);
+    expect(arc[0]).toEqual([-100, 40]);
+    expect(arc[arc.length - 1]).toEqual([-90, 40]);
+    expect(arc[32][0]).toBeCloseTo(-95);
+    expect(arc[32][1]).toBeGreaterThan(40.5); // the middle sits well off the straight line
+    expect(arcCoordinates([-90, 40], [-100, 40])[32][1]).toBeGreaterThan(40.5); // either way round
   });
 });
 
