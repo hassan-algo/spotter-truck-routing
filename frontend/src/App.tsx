@@ -1,8 +1,8 @@
 import { useCallback, useRef, useState } from "react";
-import { planTrip, type Plan, type PlanRequest } from "./api";
+import { planTrip, searchPlaces, type Place, type Plan, type PlanRequest } from "./api";
 import { nextHourLocalInput, toLocalInput } from "./format";
 import HeatmapSlider from "./components/HeatmapSlider";
-import MapView from "./components/MapView";
+import MapView, { type PendingTrip } from "./components/MapView";
 import RiskLegend from "./components/RiskLegend";
 import RouteCards from "./components/RouteCards";
 import TripForm from "./components/TripForm";
@@ -14,13 +14,33 @@ export default function App() {
   const [selectedId, setSelectedId] = useState("");
   const [hour, setHour] = useState(0);
   const [departure, setDeparture] = useState(nextHourLocalInput);
+  const [pendingTrip, setPendingTrip] = useState<PendingTrip | null>(null);
   const lastRequest = useRef<PlanRequest | null>(null);
+  const tripCount = useRef(0);
   const mapArea = useRef<HTMLElement>(null);
 
-  // Resolves to true when the plan arrived.
-  const submit = useCallback(async (request: PlanRequest): Promise<boolean> => {
+  // Resolves to true when the plan arrived. A new trip also tells the map where it goes, so the
+  // map can fly there while the plan loads; a re-plan of the same trip (sameTrip) does not.
+  const submit = useCallback(async (request: PlanRequest, sameTrip = false): Promise<boolean> => {
     setLoading(true);
     setError(null);
+    const lookups = new AbortController();
+    if (!sameTrip) {
+      const id = ++tripCount.current;
+      const known = (end: Place | string) => (typeof end === "string" ? null : end);
+      setPendingTrip({ id, origin: known(request.origin), destination: known(request.destination) });
+      // Typed text (no suggestion picked): look the place up alongside the plan, not before it.
+      // It is the same cached place search as the suggestions; no weather is read.
+      for (const key of ["origin", "destination"] as const) {
+        const end = request[key];
+        if (typeof end !== "string") continue;
+        searchPlaces(end, lookups.signal)
+          .then(([place]) => {
+            if (place) setPendingTrip((trip) => (trip?.id === id ? { ...trip, [key]: place } : trip));
+          })
+          .catch(() => {}); // only the preview needs it; the plan geocodes the text itself
+      }
+    }
     try {
       const result = await planTrip(request);
       setPlan(result);
@@ -36,6 +56,8 @@ export default function App() {
       setError(err instanceof Error ? err.message : "Something went wrong.");
       return false;
     } finally {
+      lookups.abort();
+      setPendingTrip(null);
       setLoading(false);
     }
   }, []);
@@ -44,7 +66,7 @@ export default function App() {
   // The Departure field changes only once the new plan is on screen, so the form and the map agree.
   const applyDeparture = useCallback(async (iso: string) => {
     if (!lastRequest.current) return;
-    if (await submit({ ...lastRequest.current, departure: iso })) setDeparture(toLocalInput(new Date(iso)));
+    if (await submit({ ...lastRequest.current, departure: iso }, true)) setDeparture(toLocalInput(new Date(iso)));
   }, [submit]);
 
   return (
@@ -62,7 +84,7 @@ export default function App() {
       </section>
 
       <main className="map-area" ref={mapArea}>
-        <MapView plan={plan} selectedId={selectedId} hour={hour} onSelectRoute={setSelectedId} />
+        <MapView plan={plan} pendingTrip={pendingTrip} selectedId={selectedId} hour={hour} onSelectRoute={setSelectedId} />
         <div className="map-card">
           {plan && (
             <HeatmapSlider start={plan.heatmap.start} hours={plan.heatmap.hours} hour={hour} onChange={setHour} />
@@ -71,7 +93,7 @@ export default function App() {
         </div>
         {loading && (
           <div className="map-loading" role="status">
-            <span className="spinner" aria-hidden /> Finding routes and reading the forecast…
+            <span className="spinner" aria-hidden /> Checking routes and weather…
           </div>
         )}
       </main>

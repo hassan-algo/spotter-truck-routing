@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl, { type GeoJSONSource, type LngLatBoundsLike } from "maplibre-gl";
 import type { Point } from "geojson";
-import type { Plan } from "../api";
+import type { Place, Plan } from "../api";
 import { escapeHtml, formatTime } from "../format";
 import {
-  EMPTY, checkpointsGeoJson, endpointsGeoJson, heatCellsGeoJson, routeLabelsGeoJson, routesGeoJson, routeTracks,
-  trucksGeoJson,
+  EMPTY, checkpointsGeoJson, endpointsGeoJson, heatCellsGeoJson, placesGeoJson, routeLabelsGeoJson, routesGeoJson,
+  routeTracks, trucksGeoJson,
 } from "../map/geojson";
 import { RISK_COLORS, RISK_LABELS } from "../risk";
 
@@ -14,21 +14,86 @@ const FONT = ["Noto Sans Bold"];
 const BRAND = "#0b4f63";
 const ALT_ROUTE = "#7b8794";
 const HOUR_MS = 3_600_000;
+const FLY_MS = 2000; // the fly-in to a new trip while its plan loads
+const FIT_MS = 900; // the correction to the real routes once they arrive
+const FADE_IN_MS = 600;
+const FADE_OUT_MS = 250;
+const MAX_ZOOM = 9;
 
-// Paint expression: pick a colour by risk level (0-4) read from `value`.
-const byLevel = (value: maplibregl.ExpressionSpecification) =>
-  ["match", value, 0, RISK_COLORS[0], 1, RISK_COLORS[1], 2, RISK_COLORS[2], 3, RISK_COLORS[3], RISK_COLORS[4]] as
-    maplibregl.ExpressionSpecification;
+/** "#rrggbb" plus an alpha, as rgba(). */
+function rgba(hex: string, alpha: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${alpha})`;
+}
+
+// Paint expression: pick a colour by risk level (0-4) read from `value`, at an optional alpha.
+const byLevel = (value: maplibregl.ExpressionSpecification, alpha = 1) =>
+  ["match", value, ...[0, 1, 2, 3].flatMap((level) => [level, rgba(RISK_COLORS[level], alpha)]),
+    rgba(RISK_COLORS[4], alpha)] as maplibregl.ExpressionSpecification;
+
+// The per-feature transparency is baked into the colours, so each layer's own opacity stays a
+// plain number. MapLibre animates plain numbers on the GPU (a "-transition"), which is how the
+// routes and heatmap fade in and out without rebuilding any data.
+const FADED: [layer: string, property: string][] = [
+  ["heat", "fill-opacity"],
+  ["route-casing", "line-opacity"],
+  ["route-line", "line-opacity"],
+  ["route-label", "text-opacity"],
+  ["checkpoints", "circle-opacity"],
+  ["checkpoints", "circle-stroke-opacity"],
+  ["trucks", "circle-opacity"],
+  ["trucks", "circle-stroke-opacity"],
+  ["truck-label", "text-opacity"],
+];
+
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** A trip being planned: its ends, as soon as they are known (null until then). */
+export interface PendingTrip {
+  id: number;
+  origin: Place | null;
+  destination: Place | null;
+}
 
 interface Props {
   plan: Plan | null;
+  pendingTrip: PendingTrip | null; // set while a new trip loads; not for a re-plan of the same trip
   selectedId: string;
   hour: number;
   onSelectRoute: (routeId: string) => void;
 }
 
+function fitPadding(map: maplibregl.Map) {
+  return map.getContainer().clientWidth < 600
+    ? { top: 30, bottom: 150, left: 20, right: 20 }
+    : { top: 60, bottom: 170, left: 60, right: 60 };
+}
+
+/** Whether moving the camera to `target` would be visible: over 0.3 zoom levels or 40 px away. */
+function cameraDiffers(map: maplibregl.Map, target: { center: maplibregl.LngLatLike; zoom: number }): boolean {
+  const zoom = map.getZoom();
+  if (Math.abs(target.zoom - zoom) > 0.3) return true;
+  const a = maplibregl.MercatorCoordinate.fromLngLat(map.getCenter());
+  const b = maplibregl.MercatorCoordinate.fromLngLat(target.center);
+  const worldPx = 512 * 2 ** zoom;
+  return Math.hypot((a.x - b.x) * worldPx, (a.y - b.y) * worldPx) > 40;
+}
+
+function setRoutesOpacity(map: maplibregl.Map, opacity: number, duration: number) {
+  for (const [layer, property] of FADED) {
+    map.setPaintProperty(layer, `${property}-transition`, { duration, delay: 0 });
+    map.setPaintProperty(layer, property, opacity);
+  }
+}
+
+function pulseMarker(place: Place): maplibregl.Marker {
+  const element = document.createElement("div");
+  element.className = "pin-pulse";
+  return new maplibregl.Marker({ element }).setLngLat([place.lon, place.lat]);
+}
+
 function addLayers(map: maplibregl.Map) {
-  for (const id of ["heat", "routes", "route-labels", "checkpoints", "endpoints", "trucks"]) {
+  for (const id of ["heat", "routes", "route-labels", "checkpoints", "endpoints", "trucks", "preview"]) {
     map.addSource(id, { type: "geojson", data: EMPTY });
   }
   // The heatmap sits under the basemap's place names so they stay readable.
@@ -39,9 +104,10 @@ function addLayers(map: maplibregl.Map) {
     type: "fill",
     source: "heat",
     paint: {
-      "fill-color": byLevel(heatRisk),
       // Low cells are fully transparent, so only weather that matters shows on the map.
-      "fill-opacity": ["match", heatRisk, 0, 0, 1, 0.38, 2, 0.46, 3, 0.54, 0.6],
+      "fill-color": ["match", heatRisk, 0, "rgba(0,0,0,0)", 1, rgba(RISK_COLORS[1], 0.38),
+        2, rgba(RISK_COLORS[2], 0.46), 3, rgba(RISK_COLORS[3], 0.54), rgba(RISK_COLORS[4], 0.6)],
+      "fill-opacity": 1,
       "fill-antialias": false,
     },
   }, firstLabel);
@@ -60,9 +126,9 @@ function addLayers(map: maplibregl.Map) {
     source: "routes",
     layout: { "line-join": "round", "line-cap": "round", "line-sort-key": ["case", selected, 1, 0] },
     paint: {
-      "line-color": ["case", ["get", "best"], BRAND, ALT_ROUTE],
+      "line-color": ["case", selected, ["case", ["get", "best"], BRAND, ALT_ROUTE],
+        ["case", ["get", "best"], rgba(BRAND, 0.8), rgba(ALT_ROUTE, 0.8)]],
       "line-width": ["case", selected, 5, 3],
-      "line-opacity": ["case", selected, 1, 0.8],
     },
   });
   map.addLayer({
@@ -88,12 +154,11 @@ function addLayers(map: maplibregl.Map) {
     source: "checkpoints",
     layout: { "circle-sort-key": ["case", selected, 1, 0] },
     paint: {
-      "circle-color": byLevel(["get", "level"]),
+      "circle-color": ["case", selected, byLevel(["get", "level"]), byLevel(["get", "level"], 0.7)],
       // Smaller dots when zoomed out, so a 10-mile interval does not bury the routes.
       "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, ["case", selected, 3.5, 2], 8, ["case", selected, 7, 4]],
       "circle-stroke-color": "#ffffff",
       "circle-stroke-width": ["case", selected, 2, 1],
-      "circle-opacity": ["case", selected, 1, 0.7],
     },
   });
   // Each route's truck at the slider's hour.
@@ -114,6 +179,14 @@ function addLayers(map: maplibregl.Map) {
     source: "trucks",
     layout: { "text-field": ["get", "id"], "text-font": FONT, "text-size": 11, "text-allow-overlap": true },
     paint: { "text-color": "#ffffff" },
+  });
+  // While a new trip loads: a dashed straight line between its two ends.
+  map.addLayer({
+    id: "preview",
+    type: "line",
+    source: "preview",
+    layout: { "line-cap": "round" },
+    paint: { "line-color": BRAND, "line-width": 2.5, "line-opacity": 0.55, "line-dasharray": [1.5, 2] },
   });
   map.addLayer({
     id: "endpoints",
@@ -176,7 +249,7 @@ function planBounds(plan: Plan): LngLatBoundsLike {
   return bounds;
 }
 
-export default function MapView({ plan, selectedId, hour, onSelectRoute }: Props) {
+export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectRoute }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const planRef = useRef(plan);
@@ -184,6 +257,13 @@ export default function MapView({ plan, selectedId, hour, onSelectRoute }: Props
   const onSelectRef = useRef(onSelectRoute);
   const heatTooltip = useRef<{ popup: maplibregl.Popup; cell: number | null } | null>(null);
   const [ready, setReady] = useState(false);
+  // The camera choreography for a new trip.
+  const tripId = useRef<number | null>(null); // the pending trip the map has started on
+  const awaitingTrip = useRef(false); // its plan has not arrived yet, so it still gets fitted
+  const userMoved = useRef(false); // the user moved the map since it started: stop moving it for them
+  const flight = useRef<{ after: (() => void) | null } | null>(null); // the fly-in, while it runs
+  const faded = useRef(false); // the routes and heatmap are faded out
+  const pulses = useRef<maplibregl.Marker[]>([]);
   planRef.current = plan;
   hourRef.current = hour;
   onSelectRef.current = onSelectRoute;
@@ -201,6 +281,21 @@ export default function MapView({ plan, selectedId, hour, onSelectRoute }: Props
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     mapRef.current = map;
 
+    // Any move from the user's own input (drag, wheel, pinch, the zoom buttons) carries its DOM event.
+    const markUserMove = (event: { originalEvent?: unknown }) => {
+      if (event.originalEvent) userMoved.current = true;
+    };
+    map.on("movestart", markUserMove);
+    map.on("dragstart", markUserMove);
+    map.on("zoomstart", markUserMove);
+    map.on("moveend", () => {
+      const ended = flight.current;
+      if (!ended) return;
+      flight.current = null;
+      // A frame later, so a drag that interrupted the flight has been seen first.
+      if (ended.after) requestAnimationFrame(ended.after);
+    });
+
     map.on("load", () => {
       addLayers(map);
       setReady(true);
@@ -210,13 +305,14 @@ export default function MapView({ plan, selectedId, hour, onSelectRoute }: Props
     map.on("click", "checkpoints", (event) => {
       const feature = event.features?.[0];
       const current = planRef.current;
-      if (!feature || !current) return;
+      if (!feature || !current || faded.current) return;
       const { route, index } = feature.properties as { route: string; index: number };
       const [lon, lat] = (feature.geometry as Point).coordinates;
       popup.setLngLat([lon, lat]).setHTML(checkpointPopupHtml(current, route, index)).addTo(map);
     });
     map.on("click", "route-line", (event) => {
       // A checkpoint on top of the line gets its own popup; do not also switch routes.
+      if (faded.current) return;
       if (map.queryRenderedFeatures(event.point, { layers: ["checkpoints"] }).length) return;
       const id = event.features?.[0]?.properties?.id;
       if (id) onSelectRef.current(id);
@@ -230,7 +326,7 @@ export default function MapView({ plan, selectedId, hour, onSelectRoute }: Props
     map.on("mousemove", "heat", (event) => {
       const current = planRef.current;
       const id = event.features?.[0]?.id;
-      if (!current || typeof id !== "number") return;
+      if (!current || typeof id !== "number" || faded.current) return;
       if (id !== tooltip.cell) {
         tooltip.cell = id;
         tooltip.popup.setHTML(heatTooltipHtml(current, id, hourRef.current));
@@ -265,14 +361,81 @@ export default function MapView({ plan, selectedId, hour, onSelectRoute }: Props
       heatTooltip.current.cell = null; // its index belonged to the old plan's cells
       heatTooltip.current.popup.remove();
     }
-    if (plan) {
-      const narrow = map.getContainer().clientWidth < 600;
-      map.fitBounds(planBounds(plan), {
-        padding: narrow ? { top: 30, bottom: 150, left: 20, right: 20 } : { top: 60, bottom: 170, left: 60, right: 60 },
-        duration: 800,
-      });
+    if (!plan) return;
+    if (faded.current) {
+      faded.current = false;
+      setRoutesOpacity(map, 1, reducedMotion() ? 0 : FADE_IN_MS);
     }
+    // A new trip's routes: settle on them, unless the fly-in already shows them about right or
+    // the user has taken the map. A re-plan of the same trip leaves the camera alone.
+    if (!awaitingTrip.current) return;
+    awaitingTrip.current = false;
+    const fit = () => {
+      if (userMoved.current) return;
+      const camera = map.cameraForBounds(planBounds(plan), { padding: fitPadding(map), maxZoom: MAX_ZOOM });
+      if (!camera?.center || camera.zoom === undefined || !cameraDiffers(map, { center: camera.center, zoom: camera.zoom })) {
+        return;
+      }
+      map.easeTo({ ...camera, duration: reducedMotion() ? 0 : FIT_MS });
+    };
+    if (flight.current) flight.current.after = fit; // let the fly-in finish first, then correct
+    else fit();
   }, [ready, plan]);
+
+  // A new trip while its plan loads: pins on both ends, a dashed line between them, and a
+  // flight there, so the map is already over the area when the routes and heatmap fade in.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    const clearPreview = () => {
+      (map.getSource("preview") as GeoJSONSource).setData(EMPTY);
+      pulses.current.forEach((marker) => marker.remove());
+      pulses.current = [];
+    };
+    if (!pendingTrip) {
+      // Loading is over. If the plan failed, the map stays where it is and the last plan comes back.
+      clearPreview();
+      awaitingTrip.current = false;
+      const current = planRef.current;
+      (map.getSource("endpoints") as GeoJSONSource).setData(current ? endpointsGeoJson(current) : EMPTY);
+      if (faded.current) {
+        faded.current = false;
+        setRoutesOpacity(map, 1, reducedMotion() ? 0 : FADE_IN_MS);
+      }
+      return;
+    }
+    if (pendingTrip.id !== tripId.current) {
+      tripId.current = pendingTrip.id;
+      awaitingTrip.current = true;
+      userMoved.current = false;
+      faded.current = true; // the last trip's routes make way for the new one
+      setRoutesOpacity(map, 0, reducedMotion() ? 0 : FADE_OUT_MS);
+      heatTooltip.current?.popup.remove();
+      clearPreview();
+    }
+    const { origin, destination } = pendingTrip;
+    const ends = [origin, destination].filter((place): place is Place => place !== null);
+    (map.getSource("endpoints") as GeoJSONSource).setData(placesGeoJson(ends));
+    if (!origin || !destination || pulses.current.length) return; // wait for both ends; fly once
+    pulses.current = ends.map((place) => pulseMarker(place).addTo(map));
+    (map.getSource("preview") as GeoJSONSource).setData({
+      type: "Feature",
+      properties: {},
+      geometry: { type: "LineString", coordinates: [[origin.lon, origin.lat], [destination.lon, destination.lat]] },
+    });
+    if (userMoved.current) return;
+    const bounds = new maplibregl.LngLatBounds([origin.lon, origin.lat], [origin.lon, origin.lat]).extend([
+      destination.lon, destination.lat,
+    ]);
+    const camera = map.cameraForBounds(bounds, { padding: fitPadding(map), maxZoom: MAX_ZOOM });
+    if (!camera) return;
+    if (reducedMotion()) {
+      map.jumpTo(camera);
+    } else {
+      map.flyTo({ ...camera, duration: FLY_MS });
+      flight.current = { after: null }; // after flyTo, whose stop() of any earlier move fires its own moveend
+    }
+  }, [ready, pendingTrip]);
 
   // Routes and checkpoints: redrawn when the plan or the selected route changes.
   useEffect(() => {

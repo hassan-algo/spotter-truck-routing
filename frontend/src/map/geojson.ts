@@ -1,6 +1,6 @@
 // Turns the API response into the GeoJSON the map layers draw.
 import type { FeatureCollection, LineString, Point, Polygon } from "geojson";
-import type { Plan } from "../api";
+import type { Place, Plan } from "../api";
 
 export function routesGeoJson(plan: Plan, selectedId: string): FeatureCollection<LineString> {
   return {
@@ -46,9 +46,14 @@ export function checkpointsGeoJson(plan: Plan, selectedId: string): FeatureColle
 }
 
 export function endpointsGeoJson(plan: Plan): FeatureCollection<Point> {
+  return placesGeoJson([plan.origin, plan.destination]);
+}
+
+/** Origin and destination pins, labelled with the first part of the place name. */
+export function placesGeoJson(places: Place[]): FeatureCollection<Point> {
   return {
     type: "FeatureCollection",
-    features: [plan.origin, plan.destination].map((place) => ({
+    features: places.map((place) => ({
       type: "Feature",
       properties: { name: place.label.split(",")[0] },
       geometry: { type: "Point", coordinates: [place.lon, place.lat] },
