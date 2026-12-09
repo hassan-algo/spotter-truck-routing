@@ -22,6 +22,9 @@ export default function HeatmapSlider({ start, hours, hour, onChange }: Props) {
       </div>
       <input id="heat-hour" type="range" min={0} max={hours} step={1} value={hour}
              onChange={(e) => onChange(Number(e.target.value))} />
+      <div className="heat-ticks" aria-hidden>
+        {[0, 12, 24, 36, 48].filter((h) => h <= hours).map((h) => <span key={h}>{h === 0 ? "Departure" : `+${h}h`}</span>)}
+      </div>
     </div>
   );
 }
