@@ -6,6 +6,11 @@ number of API calls down and makes the cache effective. Many locations go in
 one request (Open-Meteo accepts comma-separated coordinates), and each
 location's forecast is cached per UTC day for 30 minutes.
 
+Open-Meteo's free tier allows 600 locations a minute. A very long trip at a
+10 mile interval can need more; the answer is then a clear "rate-limited"
+error, and every chunk that did arrive stays cached, so the same plan a
+minute later only fetches what is left.
+
 Units: wind_speed_10m in mph; rain, showers and snowfall in inches for the
 hour (so in/hr). Rain risk uses rain + showers (liquid precipitation); snow
 risk uses snowfall depth.
@@ -13,19 +18,20 @@ risk uses snowfall depth.
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 
 from django.core.cache import cache
 
 from ..domain.geo import LatLon
 from ..domain.risk import Weather
-from .http import get_json
+from .http import Deadline, RateLimitedError, get_json
 
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 CELL_DEG = 0.1
 LOCATIONS_PER_REQUEST = 100
 CACHE_TTL_S = 30 * 60
+RATE_LIMITED = "Weather provider is rate-limited; wait a minute or use 25/50 mi."
 
 Cell = tuple[float, float]
 DaySeries = list[Weather]  # 24 entries, one per UTC hour
@@ -65,8 +71,8 @@ def _parse(location: dict, days: list[date]) -> dict[date, DaySeries]:
     return by_day
 
 
-def _fetch_chunk(cells: list[Cell], days: list[date]) -> dict[Cell, dict[date, DaySeries]]:
-    data = get_json(OPEN_METEO_URL, {
+def _fetch_chunk(cells: list[Cell], days: list[date], deadline: Deadline) -> dict[Cell, dict[date, DaySeries]]:
+    params = {
         "latitude": ",".join(f"{c[0]:.1f}" for c in cells),
         "longitude": ",".join(f"{c[1]:.1f}" for c in cells),
         "hourly": "wind_speed_10m,rain,showers,snowfall",
@@ -75,12 +81,17 @@ def _fetch_chunk(cells: list[Cell], days: list[date]) -> dict[Cell, dict[date, D
         "timezone": "GMT",
         "start_date": days[0].isoformat(),
         "end_date": days[-1].isoformat(),
-    }, service="Weather")
+    }
+    try:
+        data = get_json(OPEN_METEO_URL, params, service="Weather", deadline=deadline)
+    except RateLimitedError as exc:
+        raise RateLimitedError(RATE_LIMITED) from exc
     locations = data if isinstance(data, list) else [data]
     return {cell: _parse(location, days) for cell, location in zip(cells, locations)}
 
 
-def get_forecasts(cells: set[Cell], start: datetime, end: datetime) -> dict[Cell, dict[datetime, Weather]]:
+def get_forecasts(cells: set[Cell], start: datetime, end: datetime,
+                  deadline: Deadline) -> dict[Cell, dict[datetime, Weather]]:
     """Hourly weather for every cell between `start` and `end` (inclusive, UTC hours)."""
     start, end = nearest_hour(start), nearest_hour(end)
     days = _days(start.date(), end.date())
@@ -95,11 +106,20 @@ def get_forecasts(cells: set[Cell], start: datetime, end: datetime) -> dict[Cell
             missing.append(cell)
 
     chunks = [missing[i:i + LOCATIONS_PER_REQUEST] for i in range(0, len(missing), LOCATIONS_PER_REQUEST)]
+    error = None
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for fetched in pool.map(lambda chunk: _fetch_chunk(chunk, days), chunks):
+        futures = [pool.submit(_fetch_chunk, chunk, days, deadline) for chunk in chunks]
+        for future in as_completed(futures):
+            try:
+                fetched = future.result()
+            except Exception as exc:  # keep caching the chunks that did arrive, then report the first error
+                error = error or exc
+                continue
             for cell, by_day in fetched.items():
                 series[cell] = by_day
                 cache.set_many({_cache_key(cell, d): s for d, s in by_day.items()}, CACHE_TTL_S)
+    if error:
+        raise error
 
     result = {}
     for cell, by_day in series.items():

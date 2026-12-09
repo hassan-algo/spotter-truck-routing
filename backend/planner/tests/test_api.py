@@ -1,15 +1,19 @@
 """API tests with the third-party services replaced by fakes (no network)."""
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+from django.core.cache import cache
 from django.test import SimpleTestCase
 
 from planner.domain.geo import METERS_PER_MILE
 from planner.domain.heatmap import corridor_grid, MAX_CELLS
 from planner.domain.risk import Weather
-from planner.services.routing import Route, is_distinct
+from planner.services.http import Deadline, DeadlineExceededError, RateLimitedError
+from planner.services.routing import VARIANT_BUDGET_S, Route, find_routes, is_distinct
+from planner.services.weather import RATE_LIMITED, get_forecasts
 
 
 def straight_route(lat: float, source="osrm") -> Route:
@@ -20,7 +24,7 @@ def straight_route(lat: float, source="osrm") -> Route:
 
 def fake_forecasts(windy_lat: float):
     """Calm weather everywhere except 50 mph wind on the row of cells at `windy_lat`."""
-    def get_forecasts(cells, start, end):
+    def get_forecasts(cells, start, end, deadline):
         hours = int((end - start).total_seconds() // 3600) + 2
         result = {}
         for cell in cells:
@@ -28,6 +32,17 @@ def fake_forecasts(windy_lat: float):
             result[cell] = {start + timedelta(hours=h): Weather(wind, 0.0, 0.0) for h in range(-1, hours)}
         return result
     return get_forecasts
+
+
+class FakeResponse:
+    """Stands in for a requests.Response."""
+
+    def __init__(self, status_code, body):
+        self.status_code, self.body = status_code, body
+        self.ok = status_code < 400
+
+    def json(self):
+        return self.body
 
 
 class PlanEndpointTests(SimpleTestCase):
@@ -62,6 +77,41 @@ class PlanEndpointTests(SimpleTestCase):
         self.assertAlmostEqual(route_a["summary"]["miles_by_level"][4], 100.0, places=0)
         self.assertEqual(len(data["heatmap"]["cells"][0]["risk"]), 49)  # +0 .. +48 h
         self.assertEqual(len(data["notes"]), 2)  # fewer than 3 routes, and a via variant
+        self.assertIsNone(data["warning"])  # route B is calm
+
+    @mock.patch("planner.trip_planner.get_forecasts", side_effect=fake_forecasts(windy_lat=40.0))
+    @mock.patch("planner.trip_planner.find_routes")
+    def test_warns_when_every_route_crosses_no_travel_weather(self, find_routes, _):
+        find_routes.return_value = [straight_route(40.0)]
+        data = self.post(self.body).json()
+        self.assertIn("Do not depart", data["warning"])
+
+    @mock.patch("planner.trip_planner.get_forecasts", side_effect=fake_forecasts(windy_lat=40.0))
+    @mock.patch("planner.trip_planner.find_routes")
+    def test_heatmap_has_49_hourly_frames(self, find_routes, _):
+        find_routes.return_value = [straight_route(41.0)]
+        heatmap = self.post(self.body).json()["heatmap"]
+        self.assertEqual(heatmap["hours"], 48)
+        for cell in heatmap["cells"]:
+            for series in ("risk", "wind", "rain", "snow"):
+                self.assertEqual(len(cell[series]), 49)
+
+    @mock.patch("planner.trip_planner.find_routes")
+    def test_checkpoint_uses_the_forecast_hour_nearest_its_own_eta(self, find_routes):
+        # 50 mph wind (No Travel for 35,000 lb) everywhere, but only in the hour departure + 1 h.
+        departure = datetime.fromisoformat(self.body["departure"])
+        windy_hour = departure + timedelta(hours=1)
+
+        def get_forecasts(cells, start, end, deadline):
+            hours = [start + timedelta(hours=h) for h in range(60)]
+            return {cell: {h: Weather(50.0 if h == windy_hour else 5.0, 0, 0) for h in hours} for cell in cells}
+
+        find_routes.return_value = [straight_route(40.0)]
+        with mock.patch("planner.trip_planner.get_forecasts", side_effect=get_forecasts):
+            checkpoints = self.post(self.body).json()["routes"][0]["checkpoints"]
+        # A checkpoint every 10 miles = every 10 minutes. ETAs from +30 min to +80 min round to +1 h.
+        levels = {round(cp["mile"]): cp["level"] for cp in checkpoints}
+        self.assertEqual(levels, {0: 0, 10: 0, 20: 0, 30: 4, 40: 4, 50: 4, 60: 4, 70: 4, 80: 4, 90: 0, 100: 0})
 
     def test_rejects_bad_input(self):
         cases = {
@@ -78,6 +128,86 @@ class PlanEndpointTests(SimpleTestCase):
     def test_rejects_same_origin_and_destination(self):
         response = self.post({**self.body, "destination": self.body["origin"]})
         self.assertEqual(response.status_code, 400)
+
+    @mock.patch("planner.services.http.session.get", return_value=FakeResponse(429, {"reason": "limit"}))
+    @mock.patch("planner.trip_planner.find_routes")
+    def test_weather_rate_limit_becomes_a_clear_503(self, find_routes, _):
+        cache.clear()
+        find_routes.return_value = [straight_route(40.0)]
+        response = self.post(self.body)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["error"], RATE_LIMITED)
+
+
+class WeatherParsingTests(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+
+    def test_two_locations_are_parsed_per_hour(self):
+        times = [f"2026-12-10T{h:02d}:00" for h in range(24)]
+
+        def location(wind, rain, showers, snow):
+            return {"hourly": {"time": times, "wind_speed_10m": [wind] * 24, "rain": [rain] * 24,
+                               "showers": [showers] * 24, "snowfall": [snow] * 24}}
+
+        by_lat = {"40.0": location(12.0, 0.1, 0.05, 0.0), "41.0": location(30.0, None, 0.0, 1.5)}  # None: a gap
+
+        def fake_get(url, params, timeout):  # answers in the order the locations were asked for
+            return FakeResponse(200, [by_lat[lat] for lat in params["latitude"].split(",")])
+
+        start = datetime(2026, 12, 10, 6, tzinfo=timezone.utc)
+        with mock.patch("planner.services.http.session.get", side_effect=fake_get) as get:
+            result = get_forecasts({(40.0, -100.0), (41.0, -100.0)}, start, start + timedelta(hours=2),
+                                   Deadline(10))
+        self.assertEqual(get.call_count, 1)  # both locations in one request
+        first, second = sorted(result)
+        self.assertEqual(sorted(result[first]), [start + timedelta(hours=h) for h in range(3)])
+        weather = result[first][start]
+        self.assertAlmostEqual(weather.rain_in_hr, 0.15)  # rain + showers
+        self.assertEqual(result[second][start], Weather(30.0, 0.0, 1.5))
+
+    def test_rate_limit_raises_the_friendly_error(self):
+        start = datetime(2026, 12, 10, 6, tzinfo=timezone.utc)
+        with mock.patch("planner.services.http.session.get", return_value=FakeResponse(429, {})):
+            with self.assertRaisesMessage(RateLimitedError, RATE_LIMITED):
+                get_forecasts({(40.0, -100.0)}, start, start, Deadline(10))
+
+    def test_no_request_is_started_after_the_deadline(self):
+        start = datetime(2026, 12, 10, 6, tzinfo=timezone.utc)
+        with mock.patch("planner.services.http.session.get") as get:
+            with self.assertRaises(DeadlineExceededError):
+                get_forecasts({(40.0, -100.0)}, start, start, Deadline(0))
+        get.assert_not_called()
+
+
+def fake_osrm(waypoints, alternatives, deadline):
+    """OSRM stand-in: one route for the direct trip. Via points north of the road give a real
+    parallel road; via points south of it give a detour that is far too slow."""
+    if len(waypoints) == 2:
+        return [straight_route(40.0)]
+    if waypoints[1][0] > 40.0:
+        return [straight_route(40.5)]
+    slow = straight_route(39.5)
+    return [Route(slow.coords, slow.segment_distances_m, [1200.0] * 10, "osrm")]  # twice as slow
+
+
+@mock.patch("planner.services.routing._to_route", side_effect=lambda raw, source: replace(raw, source=source))
+@mock.patch("planner.services.routing._fetch_osrm", side_effect=fake_osrm)
+class RoutingFallbackTests(SimpleTestCase):
+    origin, destination = (40.0, -100.0), (40.0, -98.12)
+
+    def test_variants_that_repeat_a_road_or_detour_too_far_are_rejected(self, *_):
+        routes = find_routes(self.origin, self.destination, Deadline(40))
+        # Only one north variant is kept (the others repeat it); every south variant is too slow.
+        self.assertEqual([r.source for r in routes], ["osrm", "via-variant"])
+        self.assertEqual(routes[1].coords[0][0], 40.5)
+
+    def test_no_variants_once_the_time_budget_for_them_is_used(self, fetch_osrm, _):
+        deadline = Deadline(40)
+        deadline.started -= VARIANT_BUDGET_S + 1  # pretend 21 s have passed
+        routes = find_routes(self.origin, self.destination, deadline)
+        self.assertEqual(len(routes), 1)
+        self.assertEqual(fetch_osrm.call_count, 1)
 
 
 class RouteDistinctnessTests(SimpleTestCase):

@@ -15,11 +15,12 @@ from .domain.heatmap import HEATMAP_HOURS, corridor_grid
 from .domain.recommendation import recommend, summarize_route
 from .domain.risk import RiskLevel, Weather, assess
 from .services.geocoding import Place
-from .services.http import UpstreamError
+from .services.http import Deadline, UpstreamError
 from .services.routing import find_routes
 from .services.weather import get_forecasts, nearest_hour, snap
 
 ROUTE_NAMES = "ABC"
+PLAN_BUDGET_S = 40.0  # the whole plan must finish well inside the 60 s serverless limit
 
 
 @dataclass(frozen=True)
@@ -78,7 +79,8 @@ def _heatmap(grid, forecasts, start: datetime, load_lb: float, lat_step: float, 
 def plan_trip(request: TripRequest) -> dict:
     origin = (request.origin.lat, request.origin.lon)
     destination = (request.destination.lat, request.destination.lon)
-    routes = find_routes(origin, destination)
+    deadline = Deadline(PLAN_BUDGET_S)
+    routes = find_routes(origin, destination, deadline)
 
     all_checkpoints = []
     for route in routes:
@@ -90,16 +92,19 @@ def plan_trip(request: TripRequest) -> dict:
     heat_start = nearest_hour(request.departure)
     last_arrival = max(cps[-1].eta for cps in all_checkpoints)
 
-    # One batched forecast lookup for every checkpoint and every heatmap point.
+    # One batched forecast lookup for every checkpoint and every heatmap point. Snapping to the
+    # 0.1 degree weather grid and using a set means each grid cell is fetched once, however many
+    # checkpoints (of any route) or heatmap points fall in it.
     cells = {snap(cp.position) for cps in all_checkpoints for cp in cps} | {snap(p) for p in grid}
-    forecasts = get_forecasts(cells, heat_start, max(last_arrival, heat_start + timedelta(hours=HEATMAP_HOURS)))
+    forecasts = get_forecasts(cells, heat_start, max(last_arrival, heat_start + timedelta(hours=HEATMAP_HOURS)),
+                              deadline)
 
     routes_json, summaries = [], []
     for name, route, checkpoints in zip(ROUTE_NAMES, routes, all_checkpoints):
         points = [_checkpoint_json(cp, _weather_at(forecasts, cp.position, cp.eta), request.load_lb)
                   for cp in checkpoints]
         distance_mi = route.distance_m / METERS_PER_MILE
-        duration_s = checkpoints[-1].elapsed_s
+        duration_s = checkpoints[-1].driving_s
         summary = summarize_route(name, distance_mi, duration_s,
                                   [(p["mile"], RiskLevel(p["level"])) for p in points])
         summaries.append(summary)
@@ -108,6 +113,7 @@ def plan_trip(request: TripRequest) -> dict:
             "source": route.source,
             "distance_mi": round(distance_mi, 1),
             "duration_s": round(duration_s),
+            "rest_stops": checkpoints[-1].rests,
             "arrival": checkpoints[-1].eta.isoformat(),
             "geometry": [[round(lon, 5), round(lat, 5)] for lat, lon in simplify(route.coords)],
             "checkpoints": points,
@@ -139,6 +145,7 @@ def plan_trip(request: TripRequest) -> dict:
             "ranking": recommendation.ranking,
             "reasons": recommendation.reasons,
         },
+        "warning": recommendation.warning,
         "heatmap": _heatmap(grid, forecasts, heat_start, request.load_lb, lat_step, lon_step),
         "notes": notes,
     }

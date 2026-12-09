@@ -1,4 +1,3 @@
-from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
@@ -9,7 +8,8 @@ from .trip_planner import TripRequest, plan_trip
 
 
 def _upstream_failed(exc: UpstreamError) -> Response:
-    return Response({"error": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+    """502 for a failed provider, 503 when one is rate-limited, 504 when the plan ran out of time."""
+    return Response({"error": str(exc)}, status=exc.status_code)
 
 
 @api_view(["GET"])

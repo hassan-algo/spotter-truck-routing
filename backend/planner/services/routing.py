@@ -6,6 +6,8 @@ pushed sideways off the middle of the main route, on each side, and keep a
 variant only if it is genuinely different from the routes we already have and
 not an absurd detour. If the road network still offers fewer than three
 distinct routes, we return what we found and say so in the response.
+Variants are skipped once VARIANT_BUDGET_S of the plan's time has passed, so
+the weather lookups that follow still fit in the plan's time budget.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from dataclasses import dataclass
 from django.core.cache import cache
 
 from ..domain.geo import LatLon, bearing_deg, decode_polyline, haversine_mi, offset_point, sample_every
-from .http import UpstreamError, get_json
+from .http import Deadline, UpstreamError, get_json
 
 OSRM_SERVERS = (
     "https://router.project-osrm.org/route/v1/driving",
@@ -28,6 +30,7 @@ OVERLAP_SAMPLE_MI = 5.0  # compare routes at points this far apart
 OVERLAP_RADIUS_MI = 1.0  # a sample point within this distance of another route "overlaps"
 MAX_OVERLAP = 0.8  # a route sharing more than 80% of its length with another is a duplicate
 CACHE_TTL_S = 6 * 3600
+VARIANT_BUDGET_S = 20.0  # no new via-point variants after this many seconds of the plan
 
 
 @dataclass(frozen=True)
@@ -46,7 +49,7 @@ class Route:
         return sum(self.segment_durations_s)
 
 
-def _fetch_osrm(waypoints: list[LatLon], alternatives: int) -> list[dict]:
+def _fetch_osrm(waypoints: list[LatLon], alternatives: int, deadline: Deadline) -> list[dict]:
     path = ";".join(f"{lon:.5f},{lat:.5f}" for lat, lon in waypoints)
     key = f"osrm:{path}:{alternatives}"
     cached = cache.get(key)
@@ -57,7 +60,7 @@ def _fetch_osrm(waypoints: list[LatLon], alternatives: int) -> list[dict]:
     last_error = None
     for server in OSRM_SERVERS:
         try:
-            data = get_json(f"{server}/{path}", params, service="Routing")
+            data = get_json(f"{server}/{path}", params, service="Routing", deadline=deadline)
         except UpstreamError as exc:
             last_error = exc
             continue
@@ -78,7 +81,6 @@ def _to_route(raw: dict, source: str) -> Route:
         total = sum(distances) or 1.0
         durations = [raw["duration"] * d / total for d in distances]
     return Route(coords, distances, durations, source)
-
 
 
 def overlap_ratio(candidate: Route, existing: Route) -> float:
@@ -119,10 +121,10 @@ def via_points(origin: LatLon, destination: LatLon) -> list[LatLon]:
     return points
 
 
-def find_routes(origin: LatLon, destination: LatLon) -> list[Route]:
+def find_routes(origin: LatLon, destination: LatLon, deadline: Deadline) -> list[Route]:
     """Up to three distinct routes, fastest first."""
     routes: list[Route] = []
-    for raw in _fetch_osrm([origin, destination], alternatives=WANTED_ROUTES):
+    for raw in _fetch_osrm([origin, destination], alternatives=WANTED_ROUTES, deadline=deadline):
         route = _to_route(raw, "osrm")
         if is_distinct(route, routes):
             routes.append(route)
@@ -134,7 +136,7 @@ def find_routes(origin: LatLon, destination: LatLon) -> list[Route]:
 
     def fetch_variant(via: LatLon) -> Route | None:
         try:
-            raw = _fetch_osrm([origin, via, destination], alternatives=0)[0]
+            raw = _fetch_osrm([origin, via, destination], alternatives=0, deadline=deadline)[0]
         except (UpstreamError, IndexError):
             return None
         return _to_route(raw, "via-variant")
@@ -142,7 +144,7 @@ def find_routes(origin: LatLon, destination: LatLon) -> list[Route]:
     # Fetch two candidates at a time (light on the free public servers) until we have enough.
     with ThreadPoolExecutor(max_workers=2) as pool:
         for i in range(0, len(candidates), 2):
-            if len(routes) >= WANTED_ROUTES:
+            if len(routes) >= WANTED_ROUTES or deadline.elapsed() > VARIANT_BUDGET_S:
                 break
             for variant in pool.map(fetch_variant, candidates[i:i + 2]):
                 if (variant and len(routes) < WANTED_ROUTES
