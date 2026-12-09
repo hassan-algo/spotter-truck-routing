@@ -1,24 +1,10 @@
-import { memo, useState } from "react";
-import type { Place, PlanRequest } from "../api";
+import { memo, useEffect, useRef, useState } from "react";
+import type { PlanRequest } from "../api";
+import { EXAMPLES, INTERVALS, exampleOnLoad, type Example, type Interval } from "../examples";
 import { localInputToIso } from "../format";
 import PlaceInput, { type PlaceValue } from "./PlaceInput";
 
-const INTERVALS = [10, 25, 50] as const;
 const MAX_LOAD_LB = 80_000;
-type Interval = (typeof INTERVALS)[number];
-
-const place = (label: string, lat: number, lon: number): Place => ({ label, lat, lon });
-
-// One-click trips through corridors where wind often matters for a heavy load (I-80 across
-// Wyoming; Wyoming and Montana on I-25/I-90), and one coast to coast, whose forecast runs past 48 h.
-const EXAMPLES: { name: string; origin: Place; destination: Place; load: number; interval: Interval }[] = [
-  { name: "Cheyenne → Salt Lake City", origin: place("Cheyenne, Wyoming, US", 41.14, -104.8202),
-    destination: place("Salt Lake City, Utah, US", 40.7596, -111.8868), load: 44_000, interval: 25 },
-  { name: "Denver → Billings", origin: place("Denver, Colorado, US", 39.7392, -104.9849),
-    destination: place("Billings, Montana, US", 45.7833, -108.5007), load: 44_000, interval: 25 },
-  { name: "New York → Los Angeles", origin: place("New York, New York, US", 40.7128, -74.006),
-    destination: place("Los Angeles, California, US", 34.0537, -118.2428), load: 44_000, interval: 50 },
-];
 
 interface Props {
   loading: boolean;
@@ -52,7 +38,7 @@ function TripForm({ loading, departure, onDepartureChange, onSubmit }: Props) {
   }
 
   // An example fills the form, so what is planned is what the form shows, and plans it.
-  function tryExample(example: (typeof EXAMPLES)[number]) {
+  function tryExample(example: Example) {
     setOrigin({ text: example.origin.label, place: example.origin });
     setDestination({ text: example.destination.label, place: example.destination });
     setLoad(String(example.load));
@@ -65,6 +51,16 @@ function TripForm({ loading, departure, onDepartureChange, onSubmit }: Props) {
       interval_mi: example.interval,
     });
   }
+
+  // The page opens on a planned trip (?trip=<slug>, Denver → Billings by default), so the map is
+  // not empty. Once only, also under StrictMode's double effects in development.
+  const planned = useRef(false);
+  useEffect(() => {
+    if (planned.current) return;
+    planned.current = true;
+    const example = exampleOnLoad(window.location.search);
+    if (example) tryExample(example);
+  }, []);
 
   return (
     <form className="trip-form" onSubmit={submit}>
