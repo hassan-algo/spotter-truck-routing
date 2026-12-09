@@ -140,6 +140,10 @@ def explain(best: RouteRiskSummary, other: RouteRiskSummary, keys: dict[str, tup
             a, b = getter(best), getter(other)
             verb = {"mi": "fewer", "": "lower", "s": "shorter"}[unit]
             reason = f"{verb} {label} ({_format(a, unit)} vs {_format(b, unit)})"
+            lowest = keys[best.route_id][index]
+            if label == "average risk" and lowest != a:  # the best route's own average is "similar" to the lowest
+                reason = (f"{verb} {label} ({_format(a, unit)} vs {_format(b, unit)}; the lowest is "
+                          f"{_format(lowest, unit)} and {_format(b, unit)} is more than {AVERAGE_EPSILON:g} above it)")
             if label == "travel time":
                 average = ranking_key(best)[3], ranking_key(other)[3]
                 same = "average risk" if average[0] == average[1] else \

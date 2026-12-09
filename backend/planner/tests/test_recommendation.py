@@ -68,6 +68,18 @@ class RankingTests(SimpleTestCase):
         self.assertEqual(rec.best_route_id, "B")  # 0.15 vs 0.30: more than 0.1 apart
         self.assertEqual(rec.reasons["A"], "lower average risk (0.15 vs 0.3); +1h 00m driving")
 
+    def test_similar_is_measured_from_the_lowest_average(self):
+        # Cheyenne -> Salt Lake City, departing 13 Dec: A 0.62, B 0.54, C 0.51. B and C are within 0.1 of the
+        # lowest (C) and B is faster, so B wins; A is more than 0.1 above the lowest, though only 0.08 above B.
+        a = route("A", duration_h=7.3, moderate=62, low=38)
+        b = route("B", duration_h=8.7, moderate=54, low=46)
+        c = route("C", duration_h=9.9, moderate=51, low=49)
+        rec = recommend([a, b, c])
+        self.assertEqual(rec.ranking, ["B", "C", "A"])
+        self.assertEqual(rec.reasons["A"], "lower average risk (0.54 vs 0.62; the lowest is 0.51 and 0.62 is "
+                                           "more than 0.1 above it); +1h 24m driving")
+        self.assertEqual((rec.fastest_route_id, rec.extra_driving_s), ("A", 84 * 60))
+
     def test_the_time_cost_of_a_slower_recommendation_is_shown(self):
         rec = recommend([route("A", duration_h=7.3, high=40), route("B", duration_h=10.9, moderate=40)])
         self.assertEqual(rec.best_route_id, "B")

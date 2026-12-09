@@ -32,7 +32,7 @@ Requirements: Python 3.12+ and Node 20+.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cd backend
-python manage.py test          # 70 tests
+python manage.py test          # 71 tests
 python manage.py runserver
 
 # Frontend (http://localhost:5173), in a second terminal
