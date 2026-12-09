@@ -12,13 +12,24 @@ export interface Checkpoint {
   mile: number;
   lat: number;
   lon: number;
-  eta: string;
+  eta: string; // includes the hours-of-service stops before it
+  driving_s: number; // driving time from the start, without the stops
   wind_mph: number;
   rain_in_hr: number;
   snow_in_hr: number;
   level: RiskLevel;
   load_rule_applied: boolean;
   reasons: string[];
+}
+
+/** An hours-of-service stop: a 30 min break after 8 h of a shift's driving, a 10 h rest after 11 h. */
+export interface RestStop {
+  kind: "break" | "rest";
+  mile: number;
+  lat: number;
+  lon: number;
+  arrival: string;
+  duration_s: number;
 }
 
 export interface Route {
@@ -30,6 +41,7 @@ export interface Route {
   arrival: string;
   geometry: [number, number][]; // [lon, lat]
   checkpoints: Checkpoint[];
+  stops: RestStop[];
   summary: {
     miles_by_level: number[]; // index = risk level
     average_risk: number;

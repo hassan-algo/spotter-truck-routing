@@ -148,6 +148,11 @@ class PlanEndpointTests(SimpleTestCase):
         self.assertGreaterEqual(last_frame, arrival)
         self.assertEqual(len(heatmap["cells"][0]["risk"]), 52)
         self.assertEqual(route["checkpoints"][-1]["eta"], route["arrival"])  # the last checkpoint is the destination
+        # Driving time alone, without the stops: 3 h per 10-mile segment.
+        self.assertEqual([cp["driving_s"] for cp in route["checkpoints"]], [i * 3 * 3600 for i in range(11)])
+        # 8 h, 11 h, 19 h and 22 h of driving at 10 miles per 3 h.
+        self.assertEqual([(s["kind"], s["mile"]) for s in route["stops"]],
+                         [("break", 26.67), ("rest", 36.67), ("break", 63.33), ("rest", 73.33)])
 
     @mock.patch("planner.trip_planner.find_routes")
     def test_checkpoint_uses_the_forecast_hour_nearest_its_own_eta(self, find_routes):

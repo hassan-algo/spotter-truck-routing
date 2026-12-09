@@ -2,7 +2,9 @@ from datetime import datetime, timedelta, timezone
 
 from django.test import SimpleTestCase
 
-from planner.domain.checkpoints import MAX_TRUCK_SPEED_MPH, place_checkpoints, truck_durations, with_rest_stops
+from planner.domain.checkpoints import (
+    MAX_TRUCK_SPEED_MPH, place_checkpoints, place_rest_stops, truck_durations, with_rest_stops,
+)
 from planner.domain.geo import METERS_PER_MILE, decode_polyline, haversine_mi, simplify
 
 DEPARTURE = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
@@ -68,6 +70,19 @@ class HoursOfServiceTests(SimpleTestCase):
         self.assertEqual(cps[-1].rests, 1)
         mile_500 = cps[10]  # 8 h 20 min of driving: after the break, before the rest
         self.assertEqual(mile_500.eta, DEPARTURE + timedelta(hours=8, minutes=50))
+
+    def test_rest_stops_are_placed_where_the_driving_time_runs_out(self):
+        # The same 900 miles at 60 mph: the break at mile 480 (8 h), the rest at mile 660 (11 h).
+        coords = [(40.0, -100.0 + i * 1.13) for i in range(16)]
+        stops = place_rest_stops(coords, [60 * MILE] * 15, [3600.0] * 15, DEPARTURE)
+        self.assertEqual([(s.kind, round(s.mile, 6), s.duration_s) for s in stops],
+                         [("break", 480, 1800), ("rest", 660, 36000)])
+        self.assertEqual(stops[0].arrival, DEPARTURE + timedelta(hours=8))
+        self.assertEqual(stops[1].arrival, DEPARTURE + timedelta(hours=11, minutes=30))
+        self.assertAlmostEqual(stops[0].position[1], -100.0 + 8 * 1.13)
+        # No stop is taken at the destination: exactly 11 h of driving needs only the break.
+        self.assertEqual([s.kind for s in place_rest_stops(coords[:12], [60 * MILE] * 11, [3600.0] * 11, DEPARTURE)],
+                         ["break"])
 
 
 class TruckSpeedTests(SimpleTestCase):

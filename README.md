@@ -90,8 +90,8 @@ api/index.py  Vercel entry point that serves the Django WSGI app
 A place is either a picked suggestion (`label`, `lat`, `lon`) or plain text, which the API geocodes.
 The response holds:
 
-- `routes[]`: geometry as `[lon, lat]` pairs, distance, truck driving time, the number of 10-hour rests (`rest_stops`), arrival, and the checkpoints
-  (mile, position, ETA, wind/rain/snow, risk level 0–4 and the reasons), plus a summary with miles per risk level
+- `routes[]`: geometry as `[lon, lat]` pairs, distance, truck driving time, the number of 10-hour rests (`rest_stops`), arrival, the hours-of-service stops (`stops`: each 30-minute break and 10-hour rest with its mile, position and arrival; the map tags them and the trucks park there during Play), and the checkpoints
+  (mile, position, ETA, driving time `driving_s`, wind/rain/snow, risk level 0–4 and the reasons), plus a summary with miles per risk level
   and the distance-weighted average risk;
 - `recommendation`: the chosen route, the full ranking and, for every other route, the first criterion that separates it from the winner;
 - `warning`: `null`, or a message when even the best route crosses No Travel weather ("Do not depart at this time") or Severe weather (a softer warning);

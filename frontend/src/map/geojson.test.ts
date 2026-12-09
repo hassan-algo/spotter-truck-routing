@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arcCoordinates, buildTrack, mileAt, positionAt, routeTracks, trucksGeoJson } from "./geojson";
+import { arcCoordinates, buildTrack, mileAt, positionAt, routeTracks, stopsGeoJson, trucksGeoJson } from "./geojson";
 import type { Plan } from "../api";
 
 // Along the equator 1° of longitude is about 69.1 miles; the track's miles are scaled to the road.
@@ -26,6 +26,38 @@ describe("positionAt", () => {
     expect(lon).toBeCloseTo(0);
     expect(lat).toBeCloseTo(0.5, 1); // on the first leg, not on the diagonal
     expect(positionAt(bend, 75)[1]).toBeCloseTo(1); // on the second leg
+  });
+});
+
+describe("an hours-of-service stop", () => {
+  // 100 miles in 2 h of driving with a 10 h rest at mile 30 (36 min in): the last checkpoint's ETA is 12 h.
+  const start = Date.parse("2026-12-10T08:00:00Z");
+  const at = (h: number) => new Date(start + h * 3_600_000).toISOString();
+  const plan = {
+    recommendation: { route_id: "A" },
+    routes: [{
+      id: "A",
+      checkpoints: [{ mile: 0, eta: at(0), driving_s: 0 }, { mile: 100, eta: at(12), driving_s: 7200 }],
+      stops: [{ kind: "rest", mile: 30, lon: -99.7, lat: 40, arrival: at(0.6), duration_s: 36_000 }],
+      geometry: [[-100, 40], [-99, 40]],
+    }],
+  } as unknown as Plan;
+  const [track] = routeTracks(plan);
+  const mile = (h: number) => mileAt(track, start + h * 3_600_000);
+
+  it("drives at driving speed, parks at the stop for the whole rest, then drives on", () => {
+    expect(mile(0.3)).toBeCloseTo(15); // 50 mph, not 100 miles over 12 h
+    expect(mile(0.6)).toBeCloseTo(30);
+    expect(mile(5)).toBeCloseTo(30); // parked
+    expect(mile(10.6)).toBeCloseTo(30);
+    expect(mile(11.3)).toBeCloseTo(65);
+    expect(mile(12)).toBeCloseTo(100);
+  });
+
+  it("is tagged on the map, dimmed for the other routes", () => {
+    const [stop] = stopsGeoJson(plan, "B").features;
+    expect(stop.properties).toMatchObject({ route: "A", label: "10-h rest", selected: false });
+    expect(stop.geometry.coordinates).toEqual([-99.7, 40]);
   });
 });
 

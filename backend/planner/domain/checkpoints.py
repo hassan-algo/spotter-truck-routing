@@ -103,3 +103,54 @@ def place_checkpoints(
             )
         )
     return checkpoints
+
+
+@dataclass(frozen=True)
+class RestStop:
+    kind: str  # "break" (30 min) or "rest" (10 h)
+    mile: float
+    position: LatLon
+    duration_s: int
+    arrival: datetime  # when the truck pulls in; it drives on `duration_s` later
+
+
+def place_rest_stops(
+    coords: list[LatLon],
+    segment_distances_m: list[float],
+    segment_durations_s: list[float],
+    departure: datetime,
+) -> list[RestStop]:
+    """Where and when the truck takes each hours-of-service stop (the ones with_rest_stops counts).
+
+    A stop is taken at the moment the shift's driving reaches 8 h (break) or 11 h (rest), and only
+    if the truck still has driving to do, so none is taken at the destination.
+    """
+    total_s = sum(segment_durations_s)
+    due = []  # (driving time, kind, duration)
+    shift_start = 0.0
+    while shift_start + BREAK_AFTER_S < total_s:
+        due.append((shift_start + BREAK_AFTER_S, "break", BREAK_S))
+        shift_start += SHIFT_DRIVING_S
+        if shift_start >= total_s:
+            break
+        due.append((shift_start, "rest", REST_S))
+
+    stops = []
+    seg, seg_start_m, seg_start_s = 0, 0.0, 0.0
+    for driving, kind, duration in due:
+        while seg < len(segment_durations_s) - 1 and seg_start_s + segment_durations_s[seg] < driving:
+            seg_start_m += segment_distances_m[seg]
+            seg_start_s += segment_durations_s[seg]
+            seg += 1
+        length = segment_durations_s[seg]
+        fraction = min(max((driving - seg_start_s) / length, 0.0), 1.0) if length > 0 else 0.0
+        stops.append(
+            RestStop(
+                kind=kind,
+                mile=(seg_start_m + fraction * segment_distances_m[seg]) / METERS_PER_MILE,
+                position=interpolate(coords[seg], coords[seg + 1], fraction),
+                duration_s=duration,
+                arrival=departure + timedelta(seconds=with_rest_stops(driving)[0]),
+            )
+        )
+    return stops

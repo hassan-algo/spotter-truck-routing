@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from .domain.checkpoints import Checkpoint, place_checkpoints, truck_durations
+from .domain.checkpoints import Checkpoint, place_checkpoints, place_rest_stops, truck_durations
 from .domain.geo import METERS_PER_MILE, simplify
 from .domain.heatmap import corridor_grid, heatmap_hours
 from .domain.recommendation import RouteRiskSummary, recommend, summarize_route
@@ -48,6 +48,7 @@ def _checkpoint_json(cp: Checkpoint, weather: Weather, load_lb: float) -> dict:
         "lat": round(cp.position[0], 5),
         "lon": round(cp.position[1], 5),
         "eta": cp.eta.isoformat(),
+        "driving_s": round(cp.driving_s),  # driving time only; eta also counts the breaks and rests
         "wind_mph": round(weather.wind_mph, 1),
         "rain_in_hr": round(weather.rain_in_hr, 3),
         "snow_in_hr": round(weather.snow_in_hr, 3),
@@ -120,11 +121,12 @@ def plan_trip(request: TripRequest) -> dict:
     deadline = Deadline(PLAN_BUDGET_S)
     routes = find_routes(origin, destination, deadline)
 
-    all_checkpoints = []
+    all_checkpoints, all_stops = [], []
     for route in routes:
         durations = truck_durations(route.segment_distances_m, route.segment_durations_s)
         all_checkpoints.append(place_checkpoints(
             route.coords, route.segment_distances_m, durations, request.interval_mi, request.departure))
+        all_stops.append(place_rest_stops(route.coords, route.segment_distances_m, durations, request.departure))
 
     lat_step, lon_step, grid = corridor_grid([r.coords for r in routes])
     heat_start = nearest_hour(request.departure)
@@ -139,7 +141,7 @@ def plan_trip(request: TripRequest) -> dict:
     forecasts = get_forecast_grid(points, heat_start, forecast_end, deadline)
 
     routes_json, summaries = [], []
-    for name, route, checkpoints in zip(ROUTE_NAMES, routes, all_checkpoints):
+    for name, route, checkpoints, stops in zip(ROUTE_NAMES, routes, all_checkpoints, all_stops):
         points = [_checkpoint_json(cp, _weather_at(forecasts, cp.position, cp.eta), request.load_lb)
                   for cp in checkpoints]
         distance_mi = route.distance_m / METERS_PER_MILE
@@ -156,6 +158,9 @@ def plan_trip(request: TripRequest) -> dict:
             "arrival": checkpoints[-1].eta.isoformat(),
             "geometry": [[round(lon, 5), round(lat, 5)] for lat, lon in simplify(route.coords)],
             "checkpoints": points,
+            "stops": [{"kind": stop.kind, "mile": round(stop.mile, 2), "lat": round(stop.position[0], 5),
+                       "lon": round(stop.position[1], 5), "arrival": stop.arrival.isoformat(),
+                       "duration_s": stop.duration_s} for stop in stops],
             "summary": {
                 "miles_by_level": [round(summary.miles_by_level[level], 1) for level in RiskLevel],
                 "average_risk": round(summary.average_risk, 2),

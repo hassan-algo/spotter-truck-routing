@@ -1,6 +1,6 @@
 // Turns the API response into the GeoJSON the map layers draw.
 import type { FeatureCollection, LineString, Point } from "geojson";
-import type { Heatmap, Place, Plan } from "../api";
+import type { Heatmap, Place, Plan, Route } from "../api";
 import { RISK_COLORS } from "../risk";
 
 export function routesGeoJson(plan: Plan, selectedId: string): FeatureCollection<LineString> {
@@ -41,6 +41,22 @@ export function checkpointsGeoJson(plan: Plan, selectedId: string): FeatureColle
         type: "Feature",
         properties: { route: route.id, index, level: cp.level, selected: route.id === selectedId },
         geometry: { type: "Point", coordinates: [cp.lon, cp.lat] },
+      })),
+    ),
+  };
+}
+
+export const STOP_LABELS = { break: "30-min break", rest: "10-h rest" } as const;
+
+/** Each route's hours-of-service stops, where its truck parks. */
+export function stopsGeoJson(plan: Plan, selectedId: string): FeatureCollection<Point> {
+  return {
+    type: "FeatureCollection",
+    features: plan.routes.flatMap((route) =>
+      (route.stops ?? []).map((stop, index) => ({
+        type: "Feature",
+        properties: { route: route.id, index, label: STOP_LABELS[stop.kind], selected: route.id === selectedId },
+        geometry: { type: "Point", coordinates: [stop.lon, stop.lat] },
       })),
     ),
   };
@@ -185,18 +201,31 @@ export function buildTrack(id: string, best: boolean, times: number[], miles: nu
   return { id, best, times, miles, path, pathMiles: pathMiles.map((mile) => mile * scale) };
 }
 
-/** Built once per plan, so the slider and the playback do not parse dates or measure the road. */
-export function routeTracks(plan: Plan): Track[] {
-  return plan.routes.map((route) => buildTrack(
-    route.id,
-    route.id === plan.recommendation.route_id,
-    route.checkpoints.map((cp) => Date.parse(cp.eta)),
-    route.checkpoints.map((cp) => cp.mile),
-    route.geometry,
-  ));
+/**
+ * A route's timetable: its checkpoints plus, for every hours-of-service stop, the moment the truck
+ * parks and the moment it drives on, both at the stop's mile. Between two entries the truck moves at
+ * an even pace, so it stands still for the stop and drives the rest of the gap at driving speed
+ * (the checkpoint ETAs include the stops, so without these entries it would crawl through the gap).
+ */
+function timetable(route: Route): { times: number[]; miles: number[] } {
+  const entries = route.checkpoints.map((cp) => [Date.parse(cp.eta), cp.mile]);
+  for (const stop of route.stops ?? []) {
+    const parked = Date.parse(stop.arrival);
+    entries.push([parked, stop.mile], [parked + stop.duration_s * 1000, stop.mile]);
+  }
+  entries.sort((a, b) => a[0] - b[0]);
+  return { times: entries.map(([time]) => time), miles: entries.map(([, mile]) => mile) };
 }
 
-/** The mile the truck has reached at `time`, linear in time between the checkpoints either side. */
+/** Built once per plan, so the slider and the playback do not parse dates or measure the road. */
+export function routeTracks(plan: Plan): Track[] {
+  return plan.routes.map((route) => {
+    const { times, miles } = timetable(route);
+    return buildTrack(route.id, route.id === plan.recommendation.route_id, times, miles, route.geometry);
+  });
+}
+
+/** The mile the truck has reached at `time`, linear in time between the timetable entries either side. */
 export function mileAt(track: Track, time: number): number {
   const { times, miles } = track;
   if (time <= times[0]) return miles[0];

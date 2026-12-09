@@ -5,7 +5,7 @@ import type { Place, Plan } from "../api";
 import { escapeHtml, formatTime } from "../format";
 import {
   EMPTY, type HeatGrid, arcCoordinates, checkpointsGeoJson, endpointsGeoJson, heatCellAt, heatGrid, heatPixels, placesGeoJson,
-  routeLabelsGeoJson, routesGeoJson, routeTracks, trucksGeoJson,
+  routeLabelsGeoJson, routesGeoJson, routeTracks, STOP_LABELS, stopsGeoJson, trucksGeoJson,
 } from "../map/geojson";
 import { RISK_COLORS, RISK_LABELS } from "../risk";
 
@@ -44,6 +44,9 @@ const FADED: [layer: string, property: string][] = [
   ["route-label", "text-opacity"],
   ["checkpoints", "circle-opacity"],
   ["checkpoints", "circle-stroke-opacity"],
+  ["stops", "circle-opacity"],
+  ["stops", "circle-stroke-opacity"],
+  ["stop-label", "text-opacity"],
   ["trucks", "circle-opacity"],
   ["trucks", "circle-stroke-opacity"],
   ["truck-label", "text-opacity"],
@@ -122,7 +125,7 @@ function addLayers(map: maplibregl.Map, heatCanvas: HTMLCanvasElement) {
     animate: false,
     coordinates: [[-100, 40], [-99, 40], [-99, 39], [-100, 39]],
   });
-  for (const id of ["routes", "route-labels", "checkpoints", "endpoints", "trucks", "preview"]) {
+  for (const id of ["routes", "route-labels", "checkpoints", "stops", "endpoints", "trucks", "preview"]) {
     map.addSource(id, { type: "geojson", data: EMPTY });
   }
   // The heatmap sits under the basemap's place names so they stay readable.
@@ -183,6 +186,34 @@ function addLayers(map: maplibregl.Map, heatCanvas: HTMLCanvasElement) {
       "circle-stroke-color": "#ffffff",
       "circle-stroke-width": ["case", selected, 2, 1],
     },
+  });
+  // Hours-of-service stops, where the trucks park: a small ring on the road, named on the selected route.
+  map.addLayer({
+    id: "stops",
+    type: "circle",
+    source: "stops",
+    layout: { "circle-sort-key": ["case", selected, 1, 0] },
+    paint: {
+      "circle-color": ["case", selected, "#ffffff", "rgba(255,255,255,0.6)"],
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, ["case", selected, 3.5, 2.5], 8, ["case", selected, 6, 4]],
+      "circle-stroke-color": ["case", selected, "#1f2933", rgba("#1f2933", 0.45)],
+      "circle-stroke-width": ["case", selected, 2, 1.5],
+    },
+  });
+  map.addLayer({
+    id: "stop-label",
+    type: "symbol",
+    source: "stops",
+    filter: ["get", "selected"],
+    layout: {
+      "text-field": ["get", "label"],
+      "text-font": FONT,
+      "text-size": 10,
+      "text-anchor": "left",
+      "text-offset": [0.8, 0],
+      "text-optional": true,
+    },
+    paint: { "text-color": "#4a5563", "text-halo-color": "#ffffff", "text-halo-width": 1.5 },
   });
   // While a new trip loads: a dashed arc between its two ends.
   map.addLayer({
@@ -249,6 +280,20 @@ function checkpointPopupHtml(plan: Plan, routeId: string, index: number): string
         <div><dt>Snow</dt><dd>${cp.snow_in_hr.toFixed(2)} in/hr</dd></div>
       </dl>
       ${reasons}
+    </div>`;
+}
+
+function stopTooltipHtml(plan: Plan, routeId: string, index: number): string {
+  const route = plan.routes.find((r) => r.id === routeId)!;
+  const stop = route.stops[index];
+  const leaves = new Date(Date.parse(stop.arrival) + stop.duration_s * 1000).toISOString();
+  return `
+    <div class="popup">
+      <div class="popup-head"><span>${STOP_LABELS[stop.kind]} · Route ${escapeHtml(route.id)}, mile ${Math.round(stop.mile)}</span></div>
+      <dl>
+        <div><dt>Arrives</dt><dd>${escapeHtml(formatTime(stop.arrival))}</dd></div>
+        <div><dt>Drives on</dt><dd>${escapeHtml(formatTime(leaves))}</dd></div>
+      </dl>
     </div>`;
 }
 
@@ -369,6 +414,15 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     map.on("mousemove", (event) => {
       const current = planRef.current;
       const cellGrid = gridRef.current;
+      // A rest stop under the mouse gets its own tooltip, in place of the heatmap's.
+      const stop = current && !faded.current ? map.queryRenderedFeatures(event.point, { layers: ["stops"] })[0] : undefined;
+      if (stop) {
+        const { route, index } = stop.properties as { route: string; index: number };
+        tooltip.cell = null;
+        tooltip.popup.setHTML(stopTooltipHtml(current!, route, index))
+          .setLngLat((stop.geometry as Point).coordinates as [number, number]).addTo(map);
+        return;
+      }
       const { lng, lat } = event.lngLat.wrap();
       const id = current && cellGrid && !faded.current ? heatCellAt(cellGrid, lng, lat) : null;
       if (id === null) return hideTooltip();
@@ -549,6 +603,7 @@ export default function MapView({ plan, pendingTrip, selectedId, hour, onSelectR
     if (!ready || !map) return;
     (map.getSource("routes") as GeoJSONSource).setData(plan ? routesGeoJson(plan, selectedId) : EMPTY);
     (map.getSource("checkpoints") as GeoJSONSource).setData(plan ? checkpointsGeoJson(plan, selectedId) : EMPTY);
+    (map.getSource("stops") as GeoJSONSource).setData(plan ? stopsGeoJson(plan, selectedId) : EMPTY);
   }, [ready, plan, selectedId]);
 
   // The slider's hour: repaint the heatmap's few pixels in place (a fractional hour during playback
