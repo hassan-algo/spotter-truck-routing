@@ -5,6 +5,10 @@ given the weather forecast along the way, the load weight and the travel time.
 
 **Live app:** https://spotter-truck-routing-xi.vercel.app
 
+**Demo video:** _Loom link to come_
+
+![Denver to Billings with a 44,000 lb load: three routes, risk-coloured checkpoints and the corridor forecast heatmap](docs/planned-trip.png)
+
 Enter an origin, a destination, a departure time and a load. The app:
 
 1. finds 3 route options;
@@ -12,7 +16,12 @@ Enter an origin, a destination, a departure time and a load. The app:
 3. reads the hourly forecast for that place at that time, and rates wind, rain and snow with the risk table and the load rules;
 4. recommends a route by fewest Severe miles, then fewest High miles, then lowest average risk, then shortest time, warns when even the best route is not safe, and then suggests the earliest later departure that is;
 5. draws the routes, the checkpoints (coloured by risk, with ETA and weather in a popup) and route summaries on a map;
-6. shows a weather-risk heatmap along the trip corridor with a 0–48 hour forecast slider that also moves a truck along each route.
+6. shows a weather-risk heatmap along the trip corridor with a forecast slider that also moves a truck along each route. The slider runs
+   from departure to +48 h, or on to the last arrival when that is later (about 93 h for New York → Los Angeles), and a play button
+   drives the trucks along their routes up to the arrival.
+
+The "Try:" buttons under the form plan an example trip in one click: two corridors where wind often matters for a heavy load
+(Cheyenne → Salt Lake City, Denver → Billings) and one coast to coast (New York → Los Angeles).
 
 ## Running it locally
 
@@ -23,13 +32,13 @@ Requirements: Python 3.12+ and Node 20+.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cd backend
-python manage.py test          # 58 tests
+python manage.py test          # 62 tests
 python manage.py runserver
 
 # Frontend (http://localhost:5173), in a second terminal
 cd frontend
 npm install
-npm test                       # 8 vitest tests
+npm test                       # 14 vitest tests
 npm run dev                    # proxies /api to the Django server
 ```
 
@@ -77,7 +86,8 @@ The response holds:
 - `warning`: `null`, or a message when even the best route crosses No Travel weather ("Do not depart at this time") or Severe weather (a softer warning);
 - `suggested_departure`: `null` when there is no warning; otherwise `{time, route_id, reason}` with the earliest later departure
   (whole hours, up to 48 h) at which the recommended route has no Severe or No Travel miles, or `time: null` and a reason when there is none;
-- `heatmap`: a grid of points within 40 miles of any route, each with 49 hourly risk values (departure hour +0 h to +48 h);
+- `heatmap`: a grid of points within 40 miles of any route, each with one risk value per hour from the departure hour to `hours`:
+  48, or the hour of the last arrival when that is later (so 49 values on a short trip, 94 for New York → Los Angeles);
 - `notes`: anything the user should know, e.g. when a third route had to be built from a via point.
 
 ### Request flow
@@ -108,8 +118,13 @@ variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a
   Moving the slider only sets a `risk` feature-state on each cell; the fill colour and opacity are read from that state in the
   layer's paint expression. No new request, no new geometry, no layer rebuild, so the slider stays at the display's frame rate.
 - Checkpoints are drawn as a circle layer on the GPU, not as DOM markers, so a 10-mile interval (hundreds of points) stays fast.
-- **Truck position:** for the slider's hour, each route's truck is placed between the two checkpoints whose ETAs surround that time
+- **Truck position:** for the slider's time, each route's truck is at the mile reached between the two checkpoints whose ETAs surround
+  that time, placed on the route's own line, so it follows the road rather than cutting across between checkpoints
   (`positionAt()` in `map/geojson.ts`). The three trucks are one GeoJSON source of three points, updated with `setData`.
+- **Play:** the play button moves the slider on by a fraction of an hour every animation frame (4 forecast hours a second;
+  1.5 with "Reduce motion" on), so the trucks glide instead of jumping an hour (up to 65 miles) at a time. The heatmap still steps
+  by whole hours, and only recolours when the hour changes. Playback stops when the last truck arrives; pausing finishes the glide at
+  the next whole hour, and dragging the slider stops it at once (`playback.ts`).
 - Low heatmap cells are transparent. Hovering a cell shows its wind, rain, snow and level for the slider's hour, from the data already loaded.
 - The route cards and the form are memoised, so moving the slider re-renders only the slider and the map component.
 - The autocomplete is debounced (250 ms) and cancels stale requests.
@@ -162,7 +177,7 @@ variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a
 | Sample every 10 / 25 / 50 miles at the truck's ETA | `place_checkpoints()`, `truck_durations()` and `with_rest_stops()` in `domain/checkpoints.py`; forecast lookup in `trip_planner.py` | `tests/test_checkpoints.py` (incl. hours of service); `test_api.py` (each checkpoint uses the forecast hour nearest its ETA) |
 | Recommendation order | `CRITERIA`, `ranking_key()` and `recommend()` in `domain/recommendation.py` | `tests/test_recommendation.py` (every tie-break) |
 | 3 route options | `find_routes()` in `services/routing.py` | `test_api.py` (a shared road is not distinct, a parallel road is; variants that repeat a road or detour too far are rejected) |
-| 0–48 h corridor heatmap | `domain/heatmap.py` and `_heatmap()` in `trip_planner.py`; slider in `frontend/src/components/MapView.tsx` | `test_api.py` (grid cap; 49 frames per cell; end to end with fake routing and weather) |
+| 0–48 h corridor heatmap | `domain/heatmap.py` and `_heatmap()` in `trip_planner.py`; slider in `frontend/src/components/MapView.tsx` | `test_api.py` (grid cap; 49 frames per cell, more when the arrival is past 48 h; end to end with fake routing and weather); `geojson.test.ts` and `playback.test.ts` (truck position at fractional hours, playback) |
 | Weather data and provider limits | `services/weather.py`, `services/http.py` | `test_api.py` (parsing, 429 → 503, no call after the deadline) |
 
 ## Limits
