@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { positionAt, type Track } from "./geojson";
+import { positionAt, routeTracks, trucksGeoJson, type Track } from "./geojson";
+import type { Plan } from "../api";
 
 const track: Track = { id: "A", best: true, times: [0, 100, 200], points: [[0, 0], [10, 0], [10, 20]] };
 
@@ -12,5 +13,24 @@ describe("positionAt", () => {
   it("interpolates between the checkpoints either side of the time", () => {
     expect(positionAt(track, 50)).toEqual([5, 0]);
     expect(positionAt(track, 150)).toEqual([10, 10]);
+  });
+});
+
+describe("the forecast slider's last hour", () => {
+  it("puts the truck on the destination", () => {
+    // A trip arriving 51 h after the heatmap start; the API makes the slider span 51 h (not 48).
+    const start = Date.parse("2026-12-10T08:00:00Z");
+    const eta = (h: number) => new Date(start + h * 3_600_000).toISOString();
+    const plan = {
+      heatmap: { start: new Date(start).toISOString(), hours: 51 },
+      recommendation: { route_id: "A" },
+      routes: [{ id: "A", checkpoints: [
+        { lon: -100, lat: 40, eta: eta(0) }, { lon: -95, lat: 41, eta: eta(30) }, { lon: -90, lat: 42, eta: eta(51) },
+      ] }],
+    } as unknown as Plan;
+    const tracks = routeTracks(plan);
+    const at = (hour: number) => trucksGeoJson(tracks, start + hour * 3_600_000).features[0].geometry.coordinates;
+    expect(at(plan.heatmap.hours)).toEqual([-90, 42]);
+    expect(at(48)).not.toEqual([-90, 42]); // the old fixed 48 h end stopped short
   });
 });

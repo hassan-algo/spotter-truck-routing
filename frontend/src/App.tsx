@@ -87,7 +87,8 @@ export default function App() {
         <MapView plan={plan} pendingTrip={pendingTrip} selectedId={selectedId} hour={hour} onSelectRoute={setSelectedId} />
         <div className="map-card">
           {plan && (
-            <HeatmapSlider start={plan.heatmap.start} hours={plan.heatmap.hours} hour={hour} onChange={setHour} />
+            <HeatmapSlider start={plan.heatmap.start} hours={plan.heatmap.hours} hour={hour}
+                           route={plan.routes.find((r) => r.id === selectedId)} onChange={setHour} />
           )}
           <RiskLegend />
         </div>

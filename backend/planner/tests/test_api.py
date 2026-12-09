@@ -133,6 +133,22 @@ class PlanEndpointTests(SimpleTestCase):
             for series in ("risk", "wind", "rain", "snow"):
                 self.assertEqual(len(cell[series]), 49)
 
+    @mock.patch("planner.trip_planner.get_forecast_grid", side_effect=fake_forecasts(windy_lat=40.0))
+    @mock.patch("planner.trip_planner.find_routes")
+    def test_heatmap_runs_on_to_an_arrival_past_48_hours(self, find_routes, _):
+        # 30 h of driving (plus two 10 h rests and two 30 min breaks): the truck arrives 51 h after leaving.
+        slow = straight_route(41.0)
+        find_routes.return_value = [replace(slow, segment_durations_s=[3 * 3600.0] * 10)]
+        data = self.post(self.body).json()
+        heatmap, route = data["heatmap"], data["routes"][0]
+        arrival = datetime.fromisoformat(route["arrival"])
+        last_frame = datetime.fromisoformat(heatmap["start"]) + timedelta(hours=heatmap["hours"])
+        self.assertEqual(arrival - datetime.fromisoformat(self.body["departure"]), timedelta(hours=51))
+        self.assertEqual(heatmap["hours"], 51)  # the slider's end is the arrival hour, not +48 h
+        self.assertGreaterEqual(last_frame, arrival)
+        self.assertEqual(len(heatmap["cells"][0]["risk"]), 52)
+        self.assertEqual(route["checkpoints"][-1]["eta"], route["arrival"])  # the last checkpoint is the destination
+
     @mock.patch("planner.trip_planner.find_routes")
     def test_checkpoint_uses_the_forecast_hour_nearest_its_own_eta(self, find_routes):
         # 50 mph wind (No Travel for 35,000 lb) everywhere, but only in the hour departure + 1 h.

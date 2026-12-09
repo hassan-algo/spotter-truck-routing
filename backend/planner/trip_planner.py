@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from .domain.checkpoints import Checkpoint, place_checkpoints, truck_durations
 from .domain.geo import METERS_PER_MILE, simplify
-from .domain.heatmap import HEATMAP_HOURS, corridor_grid
+from .domain.heatmap import corridor_grid, heatmap_hours
 from .domain.recommendation import RouteRiskSummary, recommend, summarize_route
 from .domain.risk import RiskLevel, Weather, assess
 from .serializers import MAX_DAYS_AHEAD
@@ -60,9 +60,9 @@ def _checkpoint_json(cp: Checkpoint, weather: Weather, load_lb: float) -> dict:
     }
 
 
-def _heatmap(grid, forecasts, start: datetime, load_lb: float, lat_step: float, lon_step: float) -> dict:
-    """For every grid point, 49 hourly frames (departure hour +0h .. +48h) of risk and raw weather."""
-    hours = [start + timedelta(hours=h) for h in range(HEATMAP_HOURS + 1)]
+def _heatmap(grid, forecasts, start: datetime, span_h: int, load_lb: float, lat_step: float, lon_step: float) -> dict:
+    """For every grid point, hourly frames (departure hour +0h .. +span_h) of risk and raw weather."""
+    hours = [start + timedelta(hours=h) for h in range(span_h + 1)]
     cells = []
     for point in grid:
         series = [_weather_at(forecasts, point, hour) for hour in hours]
@@ -74,7 +74,7 @@ def _heatmap(grid, forecasts, start: datetime, load_lb: float, lat_step: float, 
             "rain": [round(w.rain_in_hr, 2) for w in series],
             "snow": [round(w.snow_in_hr, 2) for w in series],
         })
-    return {"start": start.isoformat(), "hours": HEATMAP_HOURS, "lat_step": lat_step, "lon_step": lon_step,
+    return {"start": start.isoformat(), "hours": span_h, "lat_step": lat_step, "lon_step": lon_step,
             "cells": cells}
 
 
@@ -129,12 +129,13 @@ def plan_trip(request: TripRequest) -> dict:
     lat_step, lon_step, grid = corridor_grid([r.coords for r in routes])
     heat_start = nearest_hour(request.departure)
     last_arrival = max(cps[-1].eta for cps in all_checkpoints)
+    heat_hours = heatmap_hours(heat_start, last_arrival)
 
     # One batched forecast lookup for every checkpoint (of every route) and every heatmap point;
     # points in the same weather grid cell share one forecast. The hours run on past the arrival
     # so that later departures can be checked too (more hours per location, not more locations).
     points = [cp.position for cps in all_checkpoints for cp in cps] + grid
-    forecast_end = max(last_arrival + timedelta(hours=SUGGESTION_WINDOW_H), heat_start + timedelta(hours=HEATMAP_HOURS))
+    forecast_end = max(last_arrival + timedelta(hours=SUGGESTION_WINDOW_H), heat_start + timedelta(hours=heat_hours))
     forecasts = get_forecast_grid(points, heat_start, forecast_end, deadline)
 
     routes_json, summaries = [], []
@@ -190,6 +191,6 @@ def plan_trip(request: TripRequest) -> dict:
         },
         "warning": recommendation.warning,
         "suggested_departure": suggestion,
-        "heatmap": _heatmap(grid, forecasts, heat_start, request.load_lb, lat_step, lon_step),
+        "heatmap": _heatmap(grid, forecasts, heat_start, heat_hours, request.load_lb, lat_step, lon_step),
         "notes": notes,
     }

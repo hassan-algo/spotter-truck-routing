@@ -10,14 +10,20 @@ service snaps to, so they share its cache.
 from __future__ import annotations
 
 import math
+from datetime import datetime
 
 from .geo import LatLon, haversine_mi, sample_every
 
 CORRIDOR_RADIUS_MI = 40.0
 MAX_CELLS = 120
 SPACINGS_DEG = (0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.5, 2.0)
-HEATMAP_HOURS = 48
+HEATMAP_HOURS = 48  # at least this many hours; more when a trip arrives later
 
+
+def heatmap_hours(start: datetime, last_arrival: datetime) -> int:
+    """How many hours the heatmap (and so the forecast slider) spans from `start`: HEATMAP_HOURS, or
+    on to the hour after the last arrival, so at the slider's end every truck is at its destination."""
+    return max(HEATMAP_HOURS, math.ceil((last_arrival - start).total_seconds() / 3600))
 
 
 def _grid(routes: list[list[LatLon]], lat_step: float, lon_step: float) -> list[LatLon]:
