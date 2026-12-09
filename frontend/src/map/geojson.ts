@@ -84,4 +84,52 @@ export function heatCellsGeoJson(plan: Plan): FeatureCollection<Polygon> {
   };
 }
 
+/** A route's checkpoint times (ms) and positions ([lon, lat]), for placing its truck at any moment. */
+export interface Track {
+  id: string;
+  best: boolean;
+  times: number[];
+  points: [number, number][];
+}
+
+/** Built once per plan, so the slider does not parse dates. */
+export function routeTracks(plan: Plan): Track[] {
+  return plan.routes.map((route) => ({
+    id: route.id,
+    best: route.id === plan.recommendation.route_id,
+    times: route.checkpoints.map((cp) => Date.parse(cp.eta)),
+    points: route.checkpoints.map((cp) => [cp.lon, cp.lat]),
+  }));
+}
+
+/**
+ * Where the truck is at `time`: at the start before departure, at the end after arrival, and in
+ * between interpolated linearly between the two checkpoints whose ETAs surround `time`.
+ */
+export function positionAt(track: Track, time: number): [number, number] {
+  const { times, points } = track;
+  if (time <= times[0]) return points[0];
+  for (let i = 1; i < times.length; i++) {
+    if (time <= times[i]) {
+      const fraction = (time - times[i - 1]) / (times[i] - times[i - 1] || 1);
+      const [lon0, lat0] = points[i - 1];
+      const [lon1, lat1] = points[i];
+      return [lon0 + (lon1 - lon0) * fraction, lat0 + (lat1 - lat0) * fraction];
+    }
+  }
+  return points[points.length - 1];
+}
+
+/** One point per route: its truck at `time`. */
+export function trucksGeoJson(tracks: Track[], time: number): FeatureCollection<Point> {
+  return {
+    type: "FeatureCollection",
+    features: tracks.map((track) => ({
+      type: "Feature",
+      properties: { id: track.id, best: track.best },
+      geometry: { type: "Point", coordinates: positionAt(track, time) },
+    })),
+  };
+}
+
 export const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl, { type GeoJSONSource, type LngLatBoundsLike } from "maplibre-gl";
 import type { Point } from "geojson";
 import type { Plan } from "../api";
 import { escapeHtml, formatTime } from "../format";
 import {
-  EMPTY, checkpointsGeoJson, endpointsGeoJson, heatCellsGeoJson, routeLabelsGeoJson, routesGeoJson,
+  EMPTY, checkpointsGeoJson, endpointsGeoJson, heatCellsGeoJson, routeLabelsGeoJson, routesGeoJson, routeTracks,
+  trucksGeoJson,
 } from "../map/geojson";
 import { RISK_COLORS, RISK_LABELS } from "../risk";
 
@@ -12,6 +13,7 @@ const BASEMAP = "https://tiles.openfreemap.org/styles/positron";
 const FONT = ["Noto Sans Bold"];
 const BRAND = "#0b4f63";
 const ALT_ROUTE = "#7b8794";
+const HOUR_MS = 3_600_000;
 
 // Paint expression: pick a colour by risk level (0-4) read from `value`.
 const byLevel = (value: maplibregl.ExpressionSpecification) =>
@@ -26,7 +28,7 @@ interface Props {
 }
 
 function addLayers(map: maplibregl.Map) {
-  for (const id of ["heat", "routes", "route-labels", "checkpoints", "endpoints"]) {
+  for (const id of ["heat", "routes", "route-labels", "checkpoints", "endpoints", "trucks"]) {
     map.addSource(id, { type: "geojson", data: EMPTY });
   }
   // The heatmap sits under the basemap's place names so they stay readable.
@@ -38,7 +40,8 @@ function addLayers(map: maplibregl.Map) {
     source: "heat",
     paint: {
       "fill-color": byLevel(heatRisk),
-      "fill-opacity": ["match", heatRisk, 0, 0.14, 1, 0.38, 2, 0.46, 3, 0.54, 0.6],
+      // Low cells are fully transparent, so only weather that matters shows on the map.
+      "fill-opacity": ["match", heatRisk, 0, 0, 1, 0.38, 2, 0.46, 3, 0.54, 0.6],
       "fill-antialias": false,
     },
   }, firstLabel);
@@ -93,6 +96,25 @@ function addLayers(map: maplibregl.Map) {
       "circle-opacity": ["case", selected, 1, 0.7],
     },
   });
+  // Each route's truck at the slider's hour.
+  map.addLayer({
+    id: "trucks",
+    type: "circle",
+    source: "trucks",
+    paint: {
+      "circle-color": ["case", ["get", "best"], BRAND, ALT_ROUTE],
+      "circle-radius": 9,
+      "circle-stroke-color": "#ffffff",
+      "circle-stroke-width": 2.5,
+    },
+  });
+  map.addLayer({
+    id: "truck-label",
+    type: "symbol",
+    source: "trucks",
+    layout: { "text-field": ["get", "id"], "text-font": FONT, "text-size": 11, "text-allow-overlap": true },
+    paint: { "text-color": "#ffffff" },
+  });
   map.addLayer({
     id: "endpoints",
     type: "circle",
@@ -130,6 +152,24 @@ function checkpointPopupHtml(plan: Plan, routeId: string, index: number): string
     </div>`;
 }
 
+function heatTooltipHtml(plan: Plan, cellIndex: number, hour: number): string {
+  const cell = plan.heatmap.cells[cellIndex];
+  const level = cell.risk[hour];
+  const time = new Date(Date.parse(plan.heatmap.start) + hour * HOUR_MS).toISOString();
+  return `
+    <div class="popup">
+      <div class="popup-head">
+        <span>${escapeHtml(formatTime(time))}</span>
+        <span class="pill" style="background:${RISK_COLORS[level]}">${RISK_LABELS[level]}</span>
+      </div>
+      <dl>
+        <div><dt>Wind</dt><dd>${cell.wind[hour]} mph</dd></div>
+        <div><dt>Rain</dt><dd>${cell.rain[hour].toFixed(2)} in/hr</dd></div>
+        <div><dt>Snow</dt><dd>${cell.snow[hour].toFixed(2)} in/hr</dd></div>
+      </dl>
+    </div>`;
+}
+
 function planBounds(plan: Plan): LngLatBoundsLike {
   const bounds = new maplibregl.LngLatBounds();
   for (const route of plan.routes) for (const point of route.geometry) bounds.extend(point);
@@ -140,10 +180,14 @@ export default function MapView({ plan, selectedId, hour, onSelectRoute }: Props
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const planRef = useRef(plan);
+  const hourRef = useRef(hour);
   const onSelectRef = useRef(onSelectRoute);
+  const heatTooltip = useRef<{ popup: maplibregl.Popup; cell: number | null } | null>(null);
   const [ready, setReady] = useState(false);
   planRef.current = plan;
+  hourRef.current = hour;
   onSelectRef.current = onSelectRoute;
+  const tracks = useMemo(() => (plan ? routeTracks(plan) : []), [plan]);
 
   // Create the map once.
   useEffect(() => {
@@ -177,6 +221,27 @@ export default function MapView({ plan, selectedId, hour, onSelectRoute }: Props
       const id = event.features?.[0]?.properties?.id;
       if (id) onSelectRef.current(id);
     });
+    // Hovering a heatmap cell shows its forecast for the slider's hour, from data the map already has.
+    const tooltip = {
+      popup: new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: "heat-tooltip", offset: 12 }),
+      cell: null as number | null,
+    };
+    heatTooltip.current = tooltip;
+    map.on("mousemove", "heat", (event) => {
+      const current = planRef.current;
+      const id = event.features?.[0]?.id;
+      if (!current || typeof id !== "number") return;
+      if (id !== tooltip.cell) {
+        tooltip.cell = id;
+        tooltip.popup.setHTML(heatTooltipHtml(current, id, hourRef.current));
+      }
+      tooltip.popup.setLngLat(event.lngLat).addTo(map);
+    });
+    map.on("mouseleave", "heat", () => {
+      tooltip.cell = null;
+      tooltip.popup.remove();
+    });
+
     for (const layer of ["checkpoints", "route-line"]) {
       map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
       map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
@@ -196,6 +261,10 @@ export default function MapView({ plan, selectedId, hour, onSelectRoute }: Props
     (map.getSource("heat") as GeoJSONSource).setData(plan ? heatCellsGeoJson(plan) : EMPTY);
     (map.getSource("endpoints") as GeoJSONSource).setData(plan ? endpointsGeoJson(plan) : EMPTY);
     (map.getSource("route-labels") as GeoJSONSource).setData(plan ? routeLabelsGeoJson(plan) : EMPTY);
+    if (heatTooltip.current) {
+      heatTooltip.current.cell = null; // its index belonged to the old plan's cells
+      heatTooltip.current.popup.remove();
+    }
     if (plan) {
       const narrow = map.getContainer().clientWidth < 600;
       map.fitBounds(planBounds(plan), {
@@ -213,14 +282,23 @@ export default function MapView({ plan, selectedId, hour, onSelectRoute }: Props
     (map.getSource("checkpoints") as GeoJSONSource).setData(plan ? checkpointsGeoJson(plan, selectedId) : EMPTY);
   }, [ready, plan, selectedId]);
 
-  // The slider: recolour each heatmap cell in place. No new data, no new request.
+  // The slider: recolour each heatmap cell in place and move the three trucks (one small
+  // GeoJSON source of 3 points). No new request, and the map itself is never rebuilt.
   useEffect(() => {
     const map = mapRef.current;
-    if (!ready || !map || !plan) return;
+    if (!ready || !map) return;
+    if (!plan) {
+      (map.getSource("trucks") as GeoJSONSource).setData(EMPTY);
+      return;
+    }
     plan.heatmap.cells.forEach((cell, id) => {
       map.setFeatureState({ source: "heat", id }, { risk: cell.risk[hour] });
     });
-  }, [ready, plan, hour]);
+    const time = Date.parse(plan.heatmap.start) + hour * HOUR_MS;
+    (map.getSource("trucks") as GeoJSONSource).setData(trucksGeoJson(tracks, time));
+    const tooltip = heatTooltip.current;
+    if (tooltip?.cell != null) tooltip.popup.setHTML(heatTooltipHtml(plan, tooltip.cell, hour));
+  }, [ready, plan, tracks, hour]);
 
   return <div ref={container} className="map" aria-label="Map of the route options" role="region" />;
 }
