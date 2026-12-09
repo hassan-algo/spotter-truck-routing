@@ -3,7 +3,7 @@
 A React + Django web app that helps a truck driver pick the safest route between two places,
 given the weather forecast along the way, the load weight and the travel time.
 
-**Live app:** LIVE_URL
+**Live app:** https://spotter-truck-routing-xi.vercel.app
 
 Enter an origin, a destination, a departure time and a load. The app:
 
