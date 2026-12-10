@@ -41,6 +41,19 @@ RETRACE_MI = 0.05  # two points closer than this (about 80 m) are the same place
 RETRACE_WINDOW = 0.25  # look for a spur within this share of the route on each side of the via point
 
 
+NO_ROAD = ("There is no road between these places (for example across the sea, or to an island "
+           "with no road or ferry link). Choose two places a truck can drive between.")
+
+
+class NoRouteError(UpstreamError):
+    """No road connects the two places: a problem with the request, not with the routing service."""
+
+    status_code = 422
+
+    def __init__(self, message: str = NO_ROAD):
+        super().__init__(message)
+
+
 @dataclass(frozen=True)
 class Route:
     coords: list[LatLon]
@@ -58,26 +71,41 @@ class Route:
         return sum(self.segment_durations_s)
 
 
-def _fetch_osrm(waypoints: list[LatLon], alternatives: int, deadline: Deadline) -> list[dict]:
+def _osrm(waypoints: list[LatLon], params: dict, deadline: Deadline) -> dict:
+    """OSRM's answer, from the first server that gives one. "NoRoute" / "NoSegment" (no road joins
+    the points, or a point is nowhere near a road) is the same on every server, so it stops here."""
     path = ";".join(f"{lon:.5f},{lat:.5f}" for lat, lon in waypoints)
-    key = f"osrm:{path}:{alternatives}"
+    last_error = None
+    for server in OSRM_SERVERS:
+        try:
+            data = get_json(f"{server}/{path}", params, service="Routing", deadline=deadline, accept=(400,))
+        except UpstreamError as exc:
+            last_error = exc
+            continue
+        if data.get("code") == "Ok":
+            return data
+        if data.get("code") in ("NoRoute", "NoSegment"):
+            raise NoRouteError()
+        last_error = UpstreamError(f"Routing failed: {data.get('message') or data.get('code')}")
+    raise last_error or UpstreamError("Routing failed")
+
+
+def _fetch_osrm(waypoints: list[LatLon], alternatives: int, deadline: Deadline) -> list[dict]:
+    key = "osrm:" + ";".join(f"{lon:.5f},{lat:.5f}" for lat, lon in waypoints) + f":{alternatives}"
     cached = cache.get(key)
     if cached is not None:
         return cached
     params = {"alternatives": alternatives, "overview": "full", "geometries": "polyline6",
               "annotations": "distance,duration", "steps": "false"}
-    last_error = None
-    for server in OSRM_SERVERS:
-        try:
-            data = get_json(f"{server}/{path}", params, service="Routing", deadline=deadline)
-        except UpstreamError as exc:
-            last_error = exc
-            continue
-        if data.get("code") == "Ok":
-            cache.set(key, data["routes"], CACHE_TTL_S)
-            return data["routes"]
-        last_error = UpstreamError(f"Routing failed: {data.get('message') or data.get('code')}")
-    raise last_error or UpstreamError("Routing failed")
+    routes = _osrm(waypoints, params, deadline)["routes"]
+    cache.set(key, routes, CACHE_TTL_S)
+    return routes
+
+
+def check_road(origin: LatLon, destination: LatLon, deadline: Deadline) -> None:
+    """Raises NoRouteError when no road joins the two places. A light request (no geometry), so the
+    app can ask it before it starts showing a trip on the map."""
+    _osrm([origin, destination], {"overview": "false", "steps": "false"}, deadline)
 
 
 def _to_route(raw: dict, source: str) -> Route:
@@ -213,7 +241,7 @@ def find_routes(origin: LatLon, destination: LatLon, deadline: Deadline) -> list
         if is_distinct(route, routes):
             routes.append(route)
     if not routes:
-        raise UpstreamError("No route found between these places")
+        raise NoRouteError()
     if len(routes) >= WANTED_ROUTES:
         return routes[:WANTED_ROUTES]
 

@@ -66,7 +66,9 @@ single_try_session = _build_session(retries=0)
 
 
 def get_json(url: str, params: dict | None = None, service: str = "upstream", deadline: Deadline | None = None,
-             timeout: float = TIMEOUT_S, retry: bool = True):
+             timeout: float = TIMEOUT_S, retry: bool = True, accept: tuple[int, ...] = ()):
+    """The JSON answer of a GET. An error status raises UpstreamError, except those in `accept`,
+    whose JSON body is returned for the caller to read (e.g. OSRM's 400 "NoRoute")."""
     if deadline is not None:
         timeout = min(timeout, deadline.remaining())
         if timeout <= 0:
@@ -79,7 +81,7 @@ def get_json(url: str, params: dict | None = None, service: str = "upstream", de
         raise UpstreamError(f"Could not reach the {service.lower()} service.") from exc
     if response.status_code == 429:
         raise RateLimitedError(f"{service} provider is rate-limited; wait a minute and try again.")
-    if not response.ok:
+    if not response.ok and response.status_code not in accept:
         raise UpstreamError(f"The {service.lower()} service answered with an error (HTTP {response.status_code}).")
     try:
         return response.json()

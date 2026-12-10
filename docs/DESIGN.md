@@ -23,7 +23,7 @@ The request flow, the frontend's performance choices and the assumptions behind 
 
 **Time budget.** Each plan has a 40-second budget (`Deadline` in `services/http.py`), well inside Vercel's 60-second limit.
 Every outside call times out after 8 s and is retried at most once; no call starts after the budget is spent; via-point
-variants are skipped once 20 s have passed. Errors come back as JSON: 502 when a provider fails, 503 when one is rate-limited
+variants are skipped once 20 s have passed. Errors come back as JSON: 422 when no road joins the two places (OSRM's `NoRoute`), 502 when a provider fails, 503 when one is rate-limited
 (HTTP 429), 504 when the budget runs out, and the frontend turns each into plain advice.
 
 ## Frontend

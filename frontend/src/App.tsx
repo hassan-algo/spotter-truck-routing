@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { planTrip, type Place, type Plan, type PlanRequest } from "./api";
+import { checkRoad, planTrip, type Place, type Plan, type PlanRequest } from "./api";
 import { nextHourLocalInput, toLocalInput } from "./format";
 import HeatmapSlider from "./components/HeatmapSlider";
 import MapView, { type PendingTrip } from "./components/MapView";
@@ -37,20 +37,30 @@ export default function App() {
 
   // Resolves to true when the plan arrived. A new trip also tells the map where it goes, so the
   // map can fly there while the plan loads; a re-plan of the same trip (sameTrip) does not.
-  // The form only sends valid input with both places found, so the map moves only for a trip that can be planned.
+  // The form only sends valid input with both places found, and the fly-in waits for the quick road
+  // check (asked alongside the plan), so the map moves only for a trip that can be planned.
   const submit = useCallback(async (request: PlanRequest, sameTrip = false): Promise<boolean> => {
     setLoading(true);
     setError(null);
     stopPlayback();
-    if (!sameTrip) {
-      const known = (end: Place | string) => (typeof end === "string" ? null : end);
-      setPendingTrip({ id: ++tripCount.current, origin: known(request.origin), destination: known(request.destination) });
-    }
+    const planning = new AbortController();
+    const result = planTrip(request, planning.signal);
+    result.catch(() => {}); // given up on below when there is no road; its error is not shown twice
     try {
-      const result = await planTrip(request);
-      setPlan(result);
+      if (!sameTrip) {
+        try {
+          await checkRoad(request);
+        } catch (err) {
+          planning.abort();
+          throw err;
+        }
+        const known = (end: Place | string) => (typeof end === "string" ? null : end);
+        setPendingTrip({ id: ++tripCount.current, origin: known(request.origin), destination: known(request.destination) });
+      }
+      const arrived = await result;
+      setPlan(arrived);
       lastRequest.current = request; // only a plan that arrived is what "Use this time" re-plans
-      setSelectedId(result.recommendation.route_id);
+      setSelectedId(arrived.recommendation.route_id);
       setHour(0);
       // On a phone the map is below the form: bring it into view.
       if (window.matchMedia("(max-width: 860px)").matches) {

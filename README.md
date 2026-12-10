@@ -82,6 +82,7 @@ api/index.py  Vercel entry point that serves the Django WSGI app
 | `GET /api/health` | Liveness check. |
 | `GET /api/geocode?q=denver` | Place suggestions for the autocomplete. |
 | `POST /api/plan` | The whole trip plan. |
+| `POST /api/route-check` | Same body as `/api/plan`; answers in about a second whether a road joins the two places. |
 
 `POST /api/plan` body:
 
@@ -101,6 +102,9 @@ unknown place, the same place at both ends, a departure more than an hour in the
 0–80,000 lb, an interval other than 10, 25 or 50. The form checks the same rules as you type and shows the message under the
 field, with Plan routes disabled; typed text is looked up when you press Plan routes, so a place that cannot be found is
 flagged at its field before any request is planned or the map moves.
+Two places with no road between them (across the sea, or an island with no road or ferry link, such as Honolulu from
+Los Angeles) get a 422 with a plain `{"error": ...}` message from both endpoints. The app asks `/api/route-check` while the
+plan loads and only starts the map's fly-in once a road is found, so such a trip shows the message with no animation.
 The response holds:
 
 - `routes[]`: geometry as `[lon, lat]` pairs, distance, truck driving time, the number of 10-hour rests (`rest_stops`), arrival, the hours-of-service stops (`stops`: each 30-minute break and 10-hour rest with its mile, position and arrival; the map tags them and the trucks park there during Play), and the checkpoints

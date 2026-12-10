@@ -11,8 +11,10 @@ from django.test import SimpleTestCase
 from planner.domain.geo import METERS_PER_MILE
 from planner.domain.heatmap import corridor_grid, MAX_CELLS
 from planner.domain.risk import Weather
-from planner.services.http import Deadline, DeadlineExceededError, RateLimitedError
-from planner.services.routing import VARIANT_BUDGET_S, Route, find_routes, is_distinct, trim_retrace
+from planner.services.http import Deadline, DeadlineExceededError, RateLimitedError, UpstreamError
+from planner.services.routing import (
+    NO_ROAD, VARIANT_BUDGET_S, NoRouteError, Route, find_routes, is_distinct, trim_retrace,
+)
 from planner.services.weather import (
     CELL_DEG, MAX_LOCATIONS, RATE_LIMITED, ForecastGrid, get_forecasts, grid_size, snap,
 )
@@ -406,3 +408,66 @@ class HeatmapGridTests(SimpleTestCase):
         for lat, lon in points:
             self.assertEqual(round(lat, 1), lat)
             self.assertEqual(round(lon, 1), lon)
+
+
+NO_ROUTE = FakeResponse(400, {"code": "NoRoute", "message": "Impossible route between points"})
+
+
+class NoRoadTests(SimpleTestCase):
+    """Two places no road joins (Los Angeles to Honolulu): a clear 422 before any plan work starts."""
+
+    def setUp(self):
+        cache.clear()
+        self.body = {
+            "origin": {"label": "Los Angeles", "lat": 34.05, "lon": -118.24},
+            "destination": {"label": "Honolulu", "lat": 21.31, "lon": -157.86},
+            "departure": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
+            "load_lb": 35_000,
+            "interval_mi": 25,
+        }
+
+    def post(self, url, body):
+        return self.client.post(url, json.dumps(body), content_type="application/json", HTTP_HOST="localhost")
+
+    def test_route_check_says_there_is_no_road(self):
+        with mock.patch("planner.services.http.session.get", return_value=NO_ROUTE) as get:
+            response = self.post("/api/route-check", self.body)
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json(), {"error": NO_ROAD})
+        self.assertEqual(get.call_count, 1)  # the answer is the same on every server: no fallback asked
+        self.assertEqual(get.call_args.kwargs["params"]["overview"], "false")  # the light request
+
+    def test_route_check_passes_when_a_road_exists(self):
+        with mock.patch("planner.services.http.session.get", return_value=FakeResponse(200, {"code": "Ok", "routes": []})):
+            response = self.post("/api/route-check", self.body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"ok": True})
+
+    def test_route_check_validates_like_plan(self):
+        with mock.patch("planner.services.http.session.get") as get:
+            response = self.post("/api/route-check", {**self.body, "load_lb": -1})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("load_lb", response.json())
+        get.assert_not_called()
+
+    @mock.patch("planner.trip_planner.get_forecast_grid")
+    def test_plan_fails_fast_with_422_and_no_weather_lookup(self, get_forecast_grid):
+        with mock.patch("planner.services.http.session.get", return_value=NO_ROUTE):
+            response = self.post("/api/plan", self.body)
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["error"], NO_ROAD)
+        get_forecast_grid.assert_not_called()
+
+    def test_point_far_from_any_road_is_the_same_422(self):
+        no_segment = FakeResponse(400, {"code": "NoSegment", "message": "Could not find a matching segment"})
+        with mock.patch("planner.services.http.session.get", return_value=no_segment):
+            with self.assertRaises(NoRouteError):
+                find_routes((34.05, -118.24), (30.0, -140.0), Deadline(30))
+
+    def test_other_osrm_400_still_tries_the_fallback_server(self):
+        bad = FakeResponse(400, {"code": "InvalidQuery", "message": "Query string malformed"})
+        with mock.patch("planner.services.http.session.get", return_value=bad) as get:
+            with self.assertRaises(UpstreamError) as caught:
+                find_routes((34.05, -118.24), (36.17, -115.14), Deadline(30))
+        self.assertNotIsInstance(caught.exception, NoRouteError)
+        self.assertEqual(get.call_count, 2)

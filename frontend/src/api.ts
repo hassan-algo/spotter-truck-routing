@@ -146,8 +146,18 @@ export function searchPlaces(query: string, signal?: AbortSignal): Promise<Place
   return request<Place[]>(`/api/geocode?q=${encodeURIComponent(query)}`, { signal });
 }
 
-export function planTrip(body: PlanRequest): Promise<Plan> {
+export function planTrip(body: PlanRequest, signal?: AbortSignal): Promise<Plan> {
   return request<Plan>("/api/plan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+/** Resolves once a road joins the two places; rejects with the API's message (422) when none does. */
+export async function checkRoad(body: PlanRequest): Promise<void> {
+  await request<{ ok: true }>("/api/route-check", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

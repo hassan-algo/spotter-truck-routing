@@ -6,4 +6,5 @@ urlpatterns = [
     path("health", views.health),
     path("geocode", views.geocode),
     path("plan", views.plan),
+    path("route-check", views.route_check),
 ]
