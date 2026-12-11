@@ -12,6 +12,7 @@ interface Props {
   onChange: (value: PlaceValue) => void;
   placeholder: string;
   error?: string; // shown under the box
+  autoFocus?: boolean;
 }
 
 const DEBOUNCE_MS = 200;
@@ -19,7 +20,7 @@ const DEBOUNCE_MS = 200;
 const answered = new Map<string, Place[]>();
 
 /** A text box with place suggestions (an ARIA combobox). */
-export default function PlaceInput({ label, value, onChange, placeholder, error }: Props) {
+export default function PlaceInput({ label, value, onChange, placeholder, error, autoFocus }: Props) {
   const id = useId();
   const [suggestions, setSuggestions] = useState<Place[]>([]);
   const [open, setOpen] = useState(false);
@@ -108,6 +109,7 @@ export default function PlaceInput({ label, value, onChange, placeholder, error 
         aria-invalid={!!error}
         aria-describedby={error ? `${id}-error` : undefined}
         autoComplete="off"
+        autoFocus={autoFocus}
         placeholder={placeholder}
         value={value.text}
         onChange={(e) => onChange({ text: e.target.value, place: null })}

@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { searchPlaces, type Place, type PlanRequest } from "../api";
 import { EXAMPLES, INTERVALS, exampleOnLoad, type Example, type Interval } from "../examples";
+import { focusOnOpen } from "../focus";
 import { localInputToIso } from "../format";
 import { MAX_LOAD_LB, departureError, samePlace, validateTrip, type TripErrors } from "../validation";
 import PlaceInput, { type PlaceValue } from "./PlaceInput";
@@ -110,7 +111,8 @@ function TripForm({ loading, departure, onDepartureChange, onSubmit }: Props) {
 
   return (
     <form className="trip-form" noValidate onSubmit={submit}>
-      <PlaceInput label="From" placeholder="City or address" value={origin} onChange={changeOrigin} error={errors.origin} />
+      <PlaceInput label="From" placeholder="City or address" value={origin} onChange={changeOrigin} error={errors.origin}
+                  autoFocus={focusOnOpen()} />
       <PlaceInput label="To" placeholder="City or address" value={destination} onChange={changeDestination}
                   error={errors.destination} />
 

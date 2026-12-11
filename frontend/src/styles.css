@@ -73,9 +73,9 @@ button, input { font: inherit; color: inherit; }
   width: 100%; height: 40px; padding: 0 12px; background: var(--card);
   border: 1px solid #cfd6dd; border-radius: 8px; outline: none; transition: border-color 0.15s, box-shadow 0.15s;
 }
-.field input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgb(11 79 99 / 15%); }
+.field input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgb(11 79 99 / 30%); caret-color: var(--brand); }
 .field input[aria-invalid="true"] { border-color: var(--danger); }
-.field input[aria-invalid="true"]:focus { box-shadow: 0 0 0 3px rgb(180 35 24 / 15%); }
+.field input[aria-invalid="true"]:focus { box-shadow: 0 0 0 3px rgb(180 35 24 / 25%); }
 .field-error { margin: 0; font-size: 12.5px; line-height: 1.35; color: var(--danger); }
 
 .place-input { position: relative; }
